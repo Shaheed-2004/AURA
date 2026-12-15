@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ApiClientError, HttpAuraApiClient, extractJwtSub } from './client';
+import { ApiClientError, HttpAuraApiClient, extractJwtSub, workspaceUsage } from './client';
 
 const API = 'https://api.example.test/api';
 const NEON = 'https://auth.example.test/auth';
@@ -254,4 +254,25 @@ test('transient 500 and network failures on /get-session preserve bearer token f
     (error) => error instanceof ApiClientError && error.status === 401,
   );
   assert.equal(sessionAttempt, sessionsBefore);
+});
+
+test('untrusted domain errors do not blame the password or echo provider details', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ code: 'INVALID_ORIGIN', message: 'internal' }, { status: 403 }),
+  );
+  const client = new HttpAuraApiClient(API, NEON);
+  await assert.rejects(client.signInWithEmail(SESSION.user.email, 'fixture-password'), {
+    message: 'Sign-in is unavailable on this domain. You can still open the read-only demo.',
+  });
+});
+
+test('quota totals use the existing workspace list and exclude the public demo', () => {
+  const ws = {
+    id: 'a', name: 'Lab', created_at: '', updated_at: '', is_demo: false,
+    source_count: 2, storage_used_bytes: 883,
+  };
+  const items = [ws, { ...ws, id: 'b', source_count: 1 }, { ...ws, id: 'demo', is_demo: true }];
+  assert.deepEqual(workspaceUsage(items), { sourceCount: 3, storageBytes: 1766 });
+  assert.deepEqual(workspaceUsage(items.slice(1)), { sourceCount: 1, storageBytes: 883 });
+  assert.deepEqual(workspaceUsage([]), { sourceCount: 0, storageBytes: 0 });
 });

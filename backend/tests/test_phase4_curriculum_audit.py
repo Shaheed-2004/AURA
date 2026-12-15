@@ -516,3 +516,20 @@ async def test_postgres_audit_persistence_and_reconciliation(postgres_connection
         reverse=True,
     )
     assert [(item.id, item.status, item.topic_count, item.created_at) for item in items] == expected
+
+
+@pytest.mark.parametrize("similarity,status", [(0.91, "weak"), (0.2, "missing"), (None, "missing")])
+def test_paraphrase_requires_absolute_semantic_evidence(similarity, status):
+    source_id = uuid4()
+    chunk = FusedChunk(
+        chunk_id=uuid4(), source_id=source_id, source_name="Notes.pdf",
+        workspace_id=uuid4(), owner_id="alice",
+        text="Every task waits forever for a resource held by the next task.",
+        section_heading=None, content_type=ChunkContentType.TEXT,
+        page_start=3, page_end=3, page_segments_json=[],
+        extraction_method=ExtractionMethod.EMBEDDED, dense_rank=1, lexical_rank=None,
+        rrf_score=1 / 61, dense_similarity=similarity,
+    )
+    result = _topic_result(None, "Circular dependency deadlock", [chunk], {source_id: DocType.NOTES}, 60)
+    assert result["status"] == status
+    assert [c["page_start"] for c in result["citations"]] == ([3] if status == "weak" else [])

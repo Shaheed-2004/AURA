@@ -69,6 +69,7 @@ class InMemoryPhase1Store:
     """Asyncio-safe in-memory Phase1Store for OFFLINE_DEMO_MODE and fast offline tests."""
 
     def __init__(self, *, simulated_db_usage_bytes: int = 0) -> None:
+        self._pdf_usage: dict[int, int] = {}
         self._lock = asyncio.Lock()
         self._object_cond = asyncio.Condition(self._lock)
         self._workspaces: dict[UUID, dict[str, Any]] = {}
@@ -589,6 +590,14 @@ class InMemoryPhase1Store:
                 for obj in self._stored_objects.values()
                 if obj["state"] in ("ready", "uploading", "deleting")
             )
+
+    async def reserve_pdf_transfer(self, month: int, size: int, limit: int) -> bool:
+        async with self._lock:
+            used = self._pdf_usage.get(month, 0)
+            if used + size > limit:
+                return False
+            self._pdf_usage[month] = used + size
+            return True
 
     async def get_global_db_usage_bytes(self) -> int:
         return self.simulated_db_usage_bytes

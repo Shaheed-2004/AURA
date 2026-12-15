@@ -221,3 +221,16 @@ async def test_utf8_four_byte_characters_bounded_across_grounding_and_rewrite() 
     assert rewritten == "Standalone question?"
     assert len(provider.calls) == 1
     assert estimate_messages_tokens(provider.calls[0]) <= MAX_CONTEXT_TOKENS
+
+
+
+def test_multi_page_citation_focuses_matching_evidence_and_keeps_ambiguous_ranges():
+    chunk = replace(_chunk(), page_segments_json=[
+        {"page_number": 7, "text": "CPU scheduling", "extraction_method": "embedded"},
+        {"page_number": 8, "text": "FIFO page faults", "extraction_method": "ocr"},
+    ])
+    focused, = extract_and_validate_citations("FIFO caused page faults [1].", [chunk])
+    assert focused["page_start"] == focused["page_end"] == 8
+    assert focused["extraction_method"] == "ocr" and focused["excerpt"] == "FIFO page faults"
+    tied, = extract_and_validate_citations("CPU scheduling and FIFO faults [1].", [chunk])
+    assert (tied["page_start"], tied["page_end"]) == (7, 8)

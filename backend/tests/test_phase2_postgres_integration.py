@@ -141,3 +141,25 @@ async def test_postgres_embedding_writes_are_scoped_and_fenced(postgres_connecti
         == 2
     )
     assert await store.count_unembedded_chunks(*scope) == 0
+
+
+async def test_postgres_transfer_limit(postgres_connection):
+    _, sessions = postgres_connection
+    store = PostgresPhase1Store(sessions)
+    assert not await store.reserve_pdf_transfer(202601, 11, 10)
+    assert await store.reserve_pdf_transfer(202601, 6, 10)
+    assert not await store.reserve_pdf_transfer(202601, 5, 10)
+    assert await store.reserve_pdf_transfer(202601, 4, 10)
+
+
+async def test_final_source_quota_rechecked_at_commit(postgres_connection):
+    from app.core.errors import AppError
+
+    _, sessions = postgres_connection
+    store = PostgresPhase1Store(sessions, max_user_sources=1)
+    first = await store.create_workspace("quota-fixture", "First")
+    second = await store.create_workspace("quota-fixture", "Second")
+    await _add_source(store, first, "First.pdf")
+    with pytest.raises(AppError) as error:
+        await _add_source(store, second, "Second.pdf")
+    assert error.value.code == "USER_SOURCE_QUOTA_EXCEEDED"

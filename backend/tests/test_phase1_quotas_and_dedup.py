@@ -6,8 +6,8 @@ import time
 from typing import Any
 from uuid import UUID
 
-import fitz
 import jwt
+import pymupdf
 from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import ASGITransport, AsyncClient
 from jwt.algorithms import RSAAlgorithm
@@ -42,7 +42,7 @@ class _SlowPutObjectStorage(InMemoryObjectStorage):
 
 
 def _valid_pdf(text: str = "Sample MAKAUT CS701 Operating Systems lecture notes.") -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((50, 72), text)
     raw = doc.tobytes()

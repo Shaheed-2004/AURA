@@ -18,19 +18,23 @@ export function AuthModal({
   onSignIn,
 }: AuthModalProps) {
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
-  const [email, setEmail] = useState('student@makaut.ac.in');
-  const [password, setPassword] = useState('demo-password');
+  const [email, setEmail] = useState(isOfflineDemo ? 'student@example.com' : '');
+  const [password, setPassword] = useState(isOfflineDemo ? 'demo-password' : '');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      if (!isOfflineDemo) setPassword('');
+      setError(null);
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, isOfflineDemo]);
 
   if (!isOpen) return null;
 
@@ -86,7 +90,7 @@ export function AuthModal({
               {mode === 'signin' ? 'Enter your studio' : 'Create your studio'}
             </h2>
             <p className="text-xs text-[#71717A] dark:text-[#9CA3AF] mt-1">
-              Neon Auth · Owner-scoped notebooks &amp; persistent conversations
+              {isOfflineDemo ? 'Local simulation · Use the sample credentials' : 'Neon Auth · Private spaces and saved conversations'}
             </p>
           </div>
           <button
@@ -110,8 +114,7 @@ export function AuthModal({
                 <span className="font-mono text-[11px] font-medium text-[#A66A14] dark:text-[#E2A44D]">
                   OFFLINE_DEMO_MODE
                 </span>{' '}
-                opens a local authenticated studio with an owned notebook so you can test
-                uploads, live ingestion progress, persistent chat, and async audits.
+                simulates sign-in, uploads, processing, chat and audits in memory. Do not enter a real password.
               </Squircle>
             </div>
           )}
@@ -126,6 +129,7 @@ export function AuthModal({
             <input
               id="neon-auth-email"
               type="email"
+              autoComplete="username"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -144,8 +148,9 @@ export function AuthModal({
             <input
               id="neon-auth-password"
               type="password"
+              autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
               required
-              minLength={6}
+              minLength={mode === 'signup' ? 8 : 1}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="w-full px-3.5 py-2.5 text-sm bg-[#F8F7F4] dark:bg-black text-[#141518] dark:text-[#F4F4F5] border border-black/10 dark:border-white/12 rounded-xl focus:outline-none focus:border-[#D4943A] focus:ring-2 focus:ring-[#D4943A]/20 transition-all"

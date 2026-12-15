@@ -81,7 +81,10 @@ def create_app(
     if phase1_store is not None:
         resolved_store: Phase1Store = phase1_store
     elif session_factory is not None:
-        resolved_store = PostgresPhase1Store(session_factory)
+        resolved_store = PostgresPhase1Store(
+            session_factory, max_user_sources=resolved_settings.max_user_sources,
+            max_user_bytes=resolved_settings.max_user_storage_mb * 1024**2,
+        )
     else:
         resolved_store = InMemoryPhase1Store()
 
@@ -157,6 +160,7 @@ def create_app(
         version=resolved_settings.app_version,
         docs_url="/api/docs" if resolved_settings.app_env != "production" else None,
         redoc_url=None,
+        openapi_url=None if resolved_settings.app_env == "production" else "/openapi.json",
         lifespan=lifespan,
     )
 

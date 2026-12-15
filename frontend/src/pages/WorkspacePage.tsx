@@ -10,6 +10,7 @@ import {
 import { AlertCircle, BookOpenCheck, FileText, FolderOpen, MessageSquare, X } from 'lucide-react';
 import {
   ApiClientError,
+  workspaceUsage,
   type AuraApiClient,
   type UploadSourceOptions,
 } from '../api/client';
@@ -25,6 +26,7 @@ import type {
   SourceDocument,
   Workspace,
 } from '../types/contracts';
+import { DeleteDialog, type DeleteRequest } from '../components/DeleteDialog';
 import { ChatPanel } from '../components/ChatPanel';
 import {
   DraggableSegmentedControl,
@@ -40,7 +42,9 @@ import { warmAllStudioArtworks } from '../utils/subjectArtwork';
 import { getGeneratedDemoPdfs } from '../utils/samplePdfs';
 import {
   invalidateCachedPdfDocument,
+  invalidateWorkspacePdfs,
   prewarmPdfSource,
+  clearPdfCache,
 } from '../utils/pdfDocumentCache';
 
 const STUDIO_TAB_OPTIONS: readonly SegmentedItem<'chat' | 'audit'>[] = [
@@ -117,11 +121,13 @@ export function WorkspacePage() {
   const [demoWorkspace, setDemoWorkspace] = useState<Workspace | null>(null);
   const [ownedWorkspaces, setOwnedWorkspaces] = useState<Workspace[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
-  const [quotaUsage, setQuotaUsage] = useState({ sourceCount: 0, storageBytes: 0 });
+  const quotaUsage = useMemo(() => workspaceUsage(ownedWorkspaces), [ownedWorkspaces]);
+  const [pendingDelete, setPendingDelete] = useState<DeleteRequest | null>(null);
 
   /* Navigation & UI Chrome */
   const [view, setView] = useState<AppView>('home');
-  const [privacyDismissed, setPrivacyDismissed] = useState(true);
+  const [privacyDismissed, setPrivacyDismissed] = useState(false);
+  const [startupError, setStartupError] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [uploadOnboarding, setUploadOnboarding] = useState(false);
@@ -181,15 +187,6 @@ export function WorkspacePage() {
     }
   }, [isDemoWorkspace]);
 
-  const refreshQuota = useCallback(async () => {
-    try {
-      const q = await apiClient.getUserQuotaUsage();
-      setQuotaUsage(q);
-    } catch {
-      // Unauthenticated or unavailable
-    }
-  }, [apiClient]);
-
   /* Eagerly decode studio artworks & warm demo PDFs / secondary chunks while idle */
   useEffect(() => {
     warmAllStudioArtworks('computer_science');
@@ -222,7 +219,7 @@ export function WorkspacePage() {
       try {
         const [demoSession, authSession] = await Promise.all([
           apiClient.getDemoSession(),
-          apiClient.getAuthSession(),
+          apiClient.getAuthSession().catch(() => null),
         ]);
         if (!active) return;
 
@@ -236,18 +233,17 @@ export function WorkspacePage() {
           const { items } = await apiClient.listWorkspaces();
           if (active) {
             setOwnedWorkspaces(items);
-            await refreshQuota();
           }
         }
       } catch {
-        // Fallback already handled by offline demo mode
+        if (active) setStartupError(true);
       }
     })();
 
     return () => {
       active = false;
     };
-  }, [apiClient, refreshQuota]);
+  }, [apiClient]);
 
   /* Load workspace sources and conversations when active workspace changes */
   useEffect(() => {
@@ -259,6 +255,9 @@ export function WorkspacePage() {
     setIsStreaming(false);
     setStreamStatus(null);
     setStreamError(null);
+    setSources([]);
+    setViewerSourceId(null);
+    setConversations([]);
     setSelectedSourceIds(null);
     setActiveCitation(null);
     setViewerPage(1);
@@ -280,13 +279,13 @@ export function WorkspacePage() {
         setViewerSourceId(preferredPdf?.id ?? null);
 
         // Eagerly spin up PDF.js worker + parse + render Page 1 while user is still on SpacesHome
-        if (preferredPdf && preferredPdf.status === 'ready') {
+        if (apiClient.isOfflineDemo && preferredPdf?.status === 'ready') {
           prewarmPdfSource(apiClient, activeWorkspaceId, preferredPdf.id);
         }
         const secondaryReady = srcList.filter(
           (s) => s.status === 'ready' && s.id !== preferredPdf?.id,
         );
-        if (secondaryReady.length > 0) {
+        if (apiClient.isOfflineDemo && secondaryReady.length > 0) {
           globalThis.setTimeout(() => {
             if (!active) return;
             for (const s of secondaryReady.slice(0, 2)) {
@@ -333,23 +332,36 @@ export function WorkspacePage() {
 
   useEffect(() => {
     if (!activeWorkspaceId || !hasTransientSource) return;
-    const timer = setInterval(() => {
-      void (async () => {
-        try {
-          const { items } = await apiClient.listSources(activeWorkspaceId);
-          setSources(items);
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const delay = apiClient.isOfflineDemo ? 400 : 5_000;
+    const poll = async () => {
+      try {
+        const { items } = await apiClient.listSources(activeWorkspaceId);
+        if (!active) return;
+        if (!items.some(s => ['pending', 'parsing', 'indexing', 'deleting'].includes(s.status))) {
           if (activeWorkspaceId !== DEMO_WORKSPACE_ID) {
             const wsList = await apiClient.listWorkspaces();
-            setOwnedWorkspaces(wsList.items);
-            await refreshQuota();
+            if (active) {
+              setOwnedWorkspaces(wsList.items);
+            }
           }
-        } catch {
-          // Ignore transient poll errors
+          if (active) setSources(items);
+          return;
         }
-      })();
-    }, 400);
-    return () => clearInterval(timer);
-  }, [apiClient, activeWorkspaceId, hasTransientSource, refreshQuota]);
+        setSources(items);
+        timer = setTimeout(poll, delay);
+      } catch (error) {
+        const retry = error instanceof ApiClientError ? error.retryAfterSeconds : undefined;
+        if (active) timer = setTimeout(poll, Math.max(delay, (retry ?? 10) * 1000));
+      }
+    };
+    timer = setTimeout(poll, delay);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [apiClient, activeWorkspaceId, hasTransientSource]);
 
   useEffect(() => {
     const request = ++auditRequestRef.current;
@@ -451,7 +463,7 @@ export function WorkspacePage() {
 
   const handlePrefetchSpace = useCallback(
     (workspace: Workspace) => {
-      if (workspace.source_count === 0) return;
+      if (!apiClient.isOfflineDemo || workspace.source_count === 0) return;
       void apiClient
         .listSources(workspace.id)
         .then(({ items }) => {
@@ -511,7 +523,6 @@ export function WorkspacePage() {
       setUser(session.user);
       const { items } = await apiClient.listWorkspaces();
       setOwnedWorkspaces(items);
-      await refreshQuota();
 
       if (pendingSpaceName) {
         const nameToCreate = pendingSpaceName;
@@ -529,7 +540,6 @@ export function WorkspacePage() {
       apiClient,
       handleCreateWorkspace,
       pendingSpaceName,
-      refreshQuota,
       view,
     ],
   );
@@ -538,9 +548,11 @@ export function WorkspacePage() {
     setSignOutError(null);
     try {
       await apiClient.signOut();
+      clearPdfCache();
+      setMessages([]);
+      if (activeWorkspaceId !== demoWorkspace?.id) setSources([]);
       setUser(null);
       setOwnedWorkspaces([]);
-      setQuotaUsage({ sourceCount: 0, storageBytes: 0 });
       setPendingSpaceName(null);
       setUploadModalOpen(false);
       setUploadOnboarding(false);
@@ -555,11 +567,12 @@ export function WorkspacePage() {
           : 'Could not complete sign-out with Neon Auth. Please try again.',
       );
     }
-  }, [apiClient, demoWorkspace]);
+  }, [activeWorkspaceId, apiClient, demoWorkspace]);
 
   const handleDeleteWorkspace = useCallback(
     async (workspaceId: string) => {
       await apiClient.deleteWorkspace(workspaceId);
+      invalidateWorkspacePdfs(workspaceId);
       setOwnedWorkspaces((prev) => {
         const nextOwned = prev.filter((w) => w.id !== workspaceId);
         if (activeWorkspaceId === workspaceId) {
@@ -567,9 +580,8 @@ export function WorkspacePage() {
         }
         return nextOwned;
       });
-      await refreshQuota();
     },
-    [activeWorkspaceId, apiClient, demoWorkspace, refreshQuota],
+    [activeWorkspaceId, apiClient, demoWorkspace],
   );
 
   /* Source Handlers */
@@ -606,11 +618,18 @@ export function WorkspacePage() {
       setViewerPage(1);
       setActiveCitation(null);
       setUploadOnboarding(false);
-      const { items } = await apiClient.listWorkspaces();
-      setOwnedWorkspaces(items);
-      await refreshQuota();
+      // The upload already succeeded. Reconcile totals when ingestion finishes.
+      setOwnedWorkspaces((previous) => previous.map((workspace) =>
+        workspace.id === activeWorkspaceId
+          ? {
+              ...workspace,
+              source_count: workspace.source_count + 1,
+              storage_used_bytes: workspace.storage_used_bytes + created.size_bytes,
+            }
+          : workspace,
+      ));
     },
-    [activeWorkspaceId, apiClient, refreshQuota],
+    [activeWorkspaceId, apiClient],
   );
 
   const handleRetrySource = useCallback(
@@ -625,8 +644,8 @@ export function WorkspacePage() {
   const handleDeleteSource = useCallback(
     async (sourceId: string) => {
       if (!activeWorkspaceId) return;
-      invalidateCachedPdfDocument(activeWorkspaceId, sourceId);
       await apiClient.deleteSource(activeWorkspaceId, sourceId);
+      invalidateCachedPdfDocument(activeWorkspaceId, sourceId);
       setSources((prev) => {
         const next = prev.map((s) =>
           s.id === sourceId ? { ...s, status: 'deleting' as const } : s,
@@ -1029,6 +1048,16 @@ export function WorkspacePage() {
     [activeWorkspaceId, apiClient, isDemoWorkspace],
   );
 
+  const requestSpaceDeletion = async (id: string) => {
+    const space = ownedWorkspaces.find((item) => item.id === id);
+    if (!space || space.is_demo) return;
+    setPendingDelete({
+      title: 'Delete study space?',
+      description: `“${space.name}” and all its PDFs, conversations and audits will be removed.`,
+      remove: () => handleDeleteWorkspace(id),
+    });
+  };
+
   /* Desktop Split-Pane Resizing between Center Studio and Right PDF Reader */
   const startResize = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -1054,6 +1083,9 @@ export function WorkspacePage() {
 
   return (
     <div className="h-dvh flex flex-col bg-[#F3F2EE] dark:bg-black text-[#141518] dark:text-[#F4F4F5] overflow-hidden">
+      {pendingDelete && (
+        <DeleteDialog request={pendingDelete} onClose={() => setPendingDelete(null)} />
+      )}
       <TopBar
         view={view}
         isOfflineDemo={apiClient.isOfflineDemo}
@@ -1067,14 +1099,20 @@ export function WorkspacePage() {
         onGoHome={handleGoHome}
         onSelectWorkspace={handleSelectWorkspace}
         onCreateWorkspace={handleCreateWorkspace}
-        onDeleteWorkspace={handleDeleteWorkspace}
+        onDeleteWorkspace={requestSpaceDeletion}
         onOpenAuthModal={handleOpenAuthModal}
         onSignOut={handleSignOut}
         onShowPrivacy={handleShowPrivacy}
       />
 
       {!privacyDismissed && (
-        <PrivacyBanner onDismiss={handleDismissPrivacy} />
+        <PrivacyBanner offline={apiClient.isOfflineDemo} onDismiss={handleDismissPrivacy} />
+      )}
+      {startupError && (
+        <div role="alert" className="px-5 py-2 text-sm text-center">
+          AURA could not load the workspace. The service may still be starting.{' '}
+          <button className="underline" onClick={() => window.location.reload()}>Retry</button>
+        </div>
       )}
 
       {signOutError && (
@@ -1119,7 +1157,7 @@ export function WorkspacePage() {
           onOpenSpace={handleOpenSpace}
           onPrefetchSpace={handlePrefetchSpace}
           onCreateSpace={handleCreateWorkspace}
-          onDeleteSpace={handleDeleteWorkspace}
+          onDeleteSpace={requestSpaceDeletion}
           onRequestAuthForSpace={handleRequestAuthForSpace}
           onOpenAuthModal={handleOpenAuthModal}
         />
@@ -1192,7 +1230,15 @@ export function WorkspacePage() {
             onOpenUploadModal={handleOpenUploadModal}
             onQuickDropUpload={handleUploadSource}
             onRetrySource={handleRetrySource}
-            onDeleteSource={handleDeleteSource}
+            onDeleteSource={async (id) => {
+              const source = sources.find((item) => item.id === id);
+              if (!source) return;
+              setPendingDelete({
+                title: 'Remove PDF?',
+                description: `“${source.filename}” will be removed from this space. Saved citations may no longer open.`,
+                remove: () => handleDeleteSource(id),
+              });
+            }}
             onPromptSignIn={handleOpenAuthModal}
           />
         </div>
@@ -1278,8 +1324,16 @@ export function WorkspacePage() {
                 streamError={streamError}
                 onSelectConversation={handleSelectConversationVoid}
                 onNewConversation={handleNewConversation}
-                onDeleteConversation={handleDeleteConversation}
-                onDeleteUserMessage={handleDeleteUserMessage}
+                onDeleteConversation={async (id) => setPendingDelete({
+                  title: 'Delete conversation?',
+                  description: 'All messages in this conversation will be removed.',
+                  remove: () => handleDeleteConversation(id),
+                })}
+                onDeleteUserMessage={async (id) => setPendingDelete({
+                  title: 'Delete question?',
+                  description: 'Your question will be removed from this conversation.',
+                  remove: () => handleDeleteUserMessage(id),
+                })}
                 onSendQuestion={handleSendQuestion}
                 preferredProvider={isDemoWorkspace ? 'default' : preferredProvider}
                 allowWebSearch={!isDemoWorkspace && allowWebSearch}

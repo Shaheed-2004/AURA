@@ -86,3 +86,21 @@ async def test_trusted_proxy_uses_rightmost_untrusted_xff_hop() -> None:
     assert r2.status_code == 429
     assert int(r2.headers["Retry-After"]) >= 1
     assert r2.json()["error"]["code"] == "RATE_LIMITED"
+
+
+async def test_azure_ingress_uses_only_the_appended_ip(offline_settings):
+    settings = offline_settings.model_copy(update={
+        "trusted_proxy_hosts": "azure-container-apps",
+        "rate_limit_ip_per_minute": 1,
+    })
+    transport = ASGITransport(app=create_app(settings), client=("10.2.3.4", 81))
+    async with AsyncClient(transport=transport, base_url="https://test") as client:
+        for prefix, peer, status in [
+            ("203.0.113.1", "2001:db8::1", 200),
+            ("203.0.113.2", "2001:db8:0::1", 429),
+            ("203.0.113.2", "2001:db8::2", 200),
+        ]:
+            response = await client.get(
+                "/api/demo/session", headers={"X-Forwarded-For": f"{prefix}, {peer}"}
+            )
+            assert response.status_code == status

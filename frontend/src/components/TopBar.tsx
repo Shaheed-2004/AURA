@@ -451,7 +451,7 @@ export const TopBar = memo(function TopBar({
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         {isOfflineDemo && (
           <span className="md:hidden font-mono text-[10px] text-[#8F5B12] dark:text-[#E2A44D] bg-[#E2A44D]/12 border border-[#E2A44D]/25 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
-            DEMO
+            OFFLINE
           </span>
         )}
 

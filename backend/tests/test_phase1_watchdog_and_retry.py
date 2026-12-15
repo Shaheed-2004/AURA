@@ -7,8 +7,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-import fitz
 import jwt
+import pymupdf
 from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import ASGITransport, AsyncClient
 from jwt.algorithms import RSAAlgorithm
@@ -31,7 +31,7 @@ class _StaticJWKSProvider:
 
 
 def _valid_pdf(text: str = "CS701 Operating Systems lecture notes on scheduling.") -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((50, 72), text)
     raw = doc.tobytes()

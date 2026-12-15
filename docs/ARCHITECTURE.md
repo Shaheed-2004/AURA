@@ -2,6 +2,8 @@
 
 ## Deployment
 
+See the [deployment runbook](DEPLOYMENT.md) for provider limits, release checks and shutdown. Postgres serializes monthly PDF byte reservations across instances before storage reads. Database traffic needs separate monitoring.
+
 ```text
 Browser ── Vercel Hobby: React + Vite (Spaces Home gallery + 3-panel floating studio)
   ├─ left: collapsible Sources rail (workspaces, PDF dropzone/status, selected sources)
@@ -65,7 +67,7 @@ When a signed-in user opts into Web Search and the selected PDFs lack evidence, 
 
 ## Curriculum audit
 
-A user selects a ready syllabus and at least one ready notes or PYQ source. The audit service extracts up to 40 topics and scores each topic using normalized reciprocal rank fusion and distinctive term overlap. It stores the selected source IDs, algorithm version, status, and topic results in `curriculum_audits`. Covered and weak topics cite up to two retrieved chunks with their stored page and extraction details. Missing topics have an empty citation list. Startup reconciliation and the periodic watchdog fail stale `processing` audits after the configured `INGESTION_STALE_TIMEOUT_SECONDS` timeout so the owner can run them again. The offline demo seeds a read-only audit using its fixture syllabus and notes.
+A user selects a ready syllabus and at least one ready notes or PYQ source. The audit service extracts up to 40 topics and scores each topic using normalized reciprocal rank fusion and distinctive term overlap. In `hybrid-rrf-audit-v2`, a dense similarity of at least 0.8 can raise a paraphrase without shared terms to weak coverage for review. It retains the stored page range when no term identifies one page. It stores the selected source IDs, algorithm version, status, and topic results in `curriculum_audits`. Covered and weak topics cite up to two retrieved chunks with their stored page and extraction details. Missing topics have an empty citation list. Startup reconciliation and the periodic watchdog fail stale `processing` audits after the configured `INGESTION_STALE_TIMEOUT_SECONDS` timeout so the owner can run them again. The offline demo seeds a read-only audit using its fixture syllabus and notes.
 
 ## PDF viewer and caching
 

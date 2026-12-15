@@ -2,10 +2,11 @@ import { ShieldCheck, X } from 'lucide-react';
 import { Squircle } from './Squircle';
 
 interface PrivacyBannerProps {
+  offline: boolean;
   onDismiss: () => void;
 }
 
-export function PrivacyBanner({ onDismiss }: PrivacyBannerProps) {
+export function PrivacyBanner({ onDismiss, offline }: PrivacyBannerProps) {
   return (
     <div className="mx-3 sm:mx-5 mb-2 shrink-0 relative z-30">
       <Squircle
@@ -25,10 +26,9 @@ export function PrivacyBanner({ onDismiss }: PrivacyBannerProps) {
           <span className="font-medium text-[#18181B] dark:text-[#E4E4E7]">
             Privacy
           </span>{' '}
-          Uploaded PDFs are stored in private cloud object storage, embeddings use a
-          hosted provider, and Q&amp;A sends only your question plus selected excerpts
-          to the LLM. Optional Web Search sends only your standalone question to the
-          search provider. Uploaded PDFs stay private.
+          {offline
+            ? 'Offline demo. Simulated accounts, documents and answers stay in this browser. Use sample data only.'
+            : 'PDFs stay in private cloud storage. Google receives extracted text and queries for embeddings. Groq or Gemini receives your question and selected excerpts. Follow-ups can include recent questions. If enabled, web search sends a standalone query. Use only material you can share.'}
         </p>
       </div>
       <button

@@ -10,6 +10,8 @@ A split-screen workspace places a source-grounded streaming chat and course cont
 
 Vercel Hobby hosts the React/Vite frontend. Neon Free provides Postgres (`pgvector` + `tsvector`), S3-compatible object storage, and managed auth from day one. FastAPI runs as a Docker container on Azure Container Apps through the active Azure for Students period, then the same stateless image can move to Render Free or a comparable no-card host without migrating database or file storage. Free quotas and terms can change; the app must not auto-upgrade or silently incur charges.
 
+[Open the hosted demo](https://studywithaura.vercel.app) · [Deployment, quotas and recovery](docs/DEPLOYMENT.md)
+
 ## Read next
 
 - [Agent rules](AGENTS.md)

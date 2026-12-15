@@ -56,7 +56,10 @@ class HttpJWKSKeyProvider:
             return self._cached_jwks
 
         async with self._lock:
+            # Bound unknown-kid refreshes even when many requests miss concurrently.
             now = time.monotonic()
+            if self._cached_jwks is not None and now - self._cached_at < 10:
+                return self._cached_jwks
             if (
                 not force_refresh
                 and self._cached_jwks is not None
@@ -121,7 +124,7 @@ class NeonAuthVerifier:
         return None
 
     async def verify_token(self, token: str) -> AuthenticatedUser:
-        if not token or not token.strip():
+        if not token or len(token) > 16384 or not token.strip():
             raise AppError(
                 status_code=401,
                 code="AUTH_REQUIRED",
@@ -159,7 +162,8 @@ class NeonAuthVerifier:
             jwks = await self._key_provider.get_jwks(force_refresh=True)
             jwk_dict = self._select_jwk(jwks, kid if isinstance(kid, str) else None)
 
-        if jwk_dict is None:
+        if (jwk_dict is None or jwk_dict.get("use", "sig") != "sig"
+                or jwk_dict.get("alg", alg) != alg):
             raise AppError(
                 status_code=401,
                 code="INVALID_AUTH_TOKEN",
@@ -182,7 +186,7 @@ class NeonAuthVerifier:
                     "verify_aud": bool(self._settings.neon_auth_audience),
                 },
             )
-        except InvalidTokenError as exc:
+        except (jwt.PyJWTError, ValueError, TypeError, OverflowError) as exc:
             raise AppError(
                 status_code=401,
                 code="INVALID_AUTH_TOKEN",

@@ -28,12 +28,11 @@ class TesseractOcrEngine:
     """Local Tesseract OCR adapter running off the event loop with per-page timeout."""
 
     @staticmethod
-    def _run_tesseract(image_bytes: bytes) -> str:
+    def _run_tesseract(image_bytes: bytes, timeout_seconds: int) -> str:
         with Image.open(io.BytesIO(image_bytes)) as img:
-            return pytesseract.image_to_string(img, lang="eng")
+            return pytesseract.image_to_string(img, lang="eng", timeout=timeout_seconds)
 
     async def recognize(self, image_bytes: bytes, *, timeout_seconds: int) -> str:
-        return await asyncio.wait_for(
-            asyncio.to_thread(self._run_tesseract, image_bytes),
-            timeout=float(timeout_seconds),
-        )
+        # pytesseract terminates the subprocess on timeout. Cancelling the
+        # asyncio waiter alone would leave OCR running outside the semaphore.
+        return await asyncio.to_thread(self._run_tesseract, image_bytes, timeout_seconds)

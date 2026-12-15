@@ -6,8 +6,8 @@ import time
 from typing import Any
 from uuid import UUID
 
-import fitz
 import jwt
+import pymupdf
 from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import ASGITransport, AsyncClient
 from jwt.algorithms import RSAAlgorithm
@@ -50,7 +50,7 @@ class _TrackingFakeOcrEngine:
 
 
 def _build_digital_pdf(page_count: int) -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     try:
         for i in range(1, page_count + 1):
             page = doc.new_page(width=595, height=842)
@@ -68,7 +68,7 @@ def _build_digital_pdf(page_count: int) -> bytes:
 
 
 def _build_mixed_pdf(*, digital_pages: int, scanned_pages: int) -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     try:
         for i in range(1, digital_pages + 1):
             page = doc.new_page(width=595, height=842)

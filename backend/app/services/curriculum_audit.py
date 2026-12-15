@@ -13,7 +13,7 @@ from app.retrieval.rrf import FusedChunk
 from app.retrieval.service import HybridRetrievalService
 from app.services.citations import chunk_citation
 
-ALGORITHM_VERSION = "hybrid-rrf-audit-v1"
+ALGORITHM_VERSION = "hybrid-rrf-audit-v2"
 MAX_TOPICS = 40
 COMPARISON_TYPES = {DocType.NOTES, DocType.PYQ}
 
@@ -148,7 +148,7 @@ def _terms(text: str) -> set[str]:
 def _topic_citation(chunk: FusedChunk, doc_type: DocType, terms: set[str]) -> dict[str, Any]:
     citation = chunk_citation(chunk)
     segments = chunk.page_segments_json
-    if len(segments) > 1:
+    if len(segments) > 1 and terms & _terms(chunk.text):
         best = max(
             segments,
             key=lambda seg: len(terms & _terms(str(seg.get("text", "")))),
@@ -180,6 +180,10 @@ def _topic_result(
         rank_score = min(1.0, chunk.rrf_score / max_rrf)
         # The strongest matching chunk sets coverage. Rank alone cannot imply coverage.
         score = 0.35 * rank_score + 0.65 * overlap if overlap else 0.2 * rank_score
+        # A close paraphrase merits review even without matching words.
+        # Keep semantic-only evidence provisional until evaluated.
+        if terms and chunk.dense_rank is not None and (chunk.dense_similarity or 0) >= 0.8:
+            score = max(score, 0.4)
         evidence.append((round(score, 6), chunk))
 
     evidence.sort(key=lambda item: item[0], reverse=True)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from ipaddress import ip_address
 from typing import Annotated
 from uuid import UUID
 
@@ -73,6 +74,15 @@ async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
 def _extract_client_ip(request: Request, settings: Settings) -> str:
     client_host = request.client.host if request.client and request.client.host else None
     trusted_proxies = set(settings.trusted_proxy_hosts_list)
+    if "azure-container-apps" in trusted_proxies:
+        # Only enable behind ACA HTTP ingress. Azure appends the last address.
+        forwarded = request.headers.getlist("x-forwarded-for")
+        if forwarded:
+            try:
+                return str(ip_address(forwarded[-1].rsplit(",", 1)[-1].strip()))
+            except ValueError:
+                pass
+        return client_host or "unknown"
     if client_host and client_host in trusted_proxies:
         forwarded = request.headers.get("X-Forwarded-For")
         if forwarded:

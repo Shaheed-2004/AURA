@@ -35,6 +35,7 @@ from app.core.errors import AppError
 from app.db.models import DocType, SourceStatus
 from app.repositories.protocols import Phase1Store, SourceRecord
 from app.services.ingestion import IngestionService
+from app.storage.budget import reserve_pdf_read
 from app.storage.protocol import ObjectStorage
 
 router = APIRouter(prefix="/workspaces/{workspace_id}/sources", tags=["sources"])
@@ -126,7 +127,7 @@ def _parse_single_byte_range(range_header: str, total_size: int) -> tuple[int, i
     if total_size <= 0:
         return None
     raw = range_header.strip()
-    if not raw.lower().startswith("bytes="):
+    if len(raw) > 128 or not raw.isascii() or not raw.lower().startswith("bytes="):
         return None
     spec = raw[len("bytes=") :].strip()
     if not spec or "," in spec or "-" not in spec:
@@ -306,6 +307,8 @@ async def stream_source_file(
     base_headers = {
         "Accept-Ranges": "bytes",
         "ETag": etag,
+        "Vary": "Authorization",
+        "X-Content-Type-Options": "nosniff",
         "Cache-Control": f"private, max-age={settings.pdf_cache_max_age_seconds}",
         "Content-Disposition": f'inline; filename="{safe_name}"',
     }
@@ -328,6 +331,7 @@ async def stream_source_file(
                 },
             )
         start, end = parsed_range
+        await reserve_pdf_read(store, settings, end - start + 1)
         stream = await object_storage.get_object_range(
             source.object_key, start=start, end=end
         )
@@ -342,6 +346,7 @@ async def stream_source_file(
             },
         )
 
+    await reserve_pdf_read(store, settings, total)
     stream = await object_storage.get_object_range(source.object_key)
     return StreamingResponse(
         stream.body,

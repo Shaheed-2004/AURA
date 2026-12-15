@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
@@ -91,19 +92,18 @@ def test_alembic_revision_graph_loads_cleanly() -> None:
     script = ScriptDirectory.from_config(alembic_cfg)
 
     heads = script.get_heads()
-    assert heads == ["20261209_0004"]
+    assert heads == ["20261215_0005"]
 
     revisions = list(script.walk_revisions())
     assert [rev.revision for rev in revisions] == [
+        "20261215_0005",
         "20261209_0004",
         "20261208_0003",
         "20261207_0002",
         "20261206_0001",
     ]
-    assert revisions[0].down_revision == "20261208_0003"
-    assert revisions[1].down_revision == "20261207_0002"
-    assert revisions[2].down_revision == "20261206_0001"
-
+    for newer, older in itertools.pairwise(revisions):
+        assert newer.down_revision == older.revision
     sql_buf = StringIO()
     sql_cfg = Config(str(backend_dir / "alembic.ini"))
     sql_cfg.set_main_option("script_location", str(backend_dir / "alembic"))

@@ -4,8 +4,8 @@ import json
 import time
 from typing import Any
 
-import fitz
 import jwt
+import pymupdf
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import ASGITransport, AsyncClient
@@ -66,7 +66,7 @@ def _token(priv: Any, issuer: str, audience: str, sub: str) -> str:
 
 
 def _tiny_pdf() -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((50, 72), "Operating Systems notes page 1 with enough embedded text.")
     data = doc.tobytes()

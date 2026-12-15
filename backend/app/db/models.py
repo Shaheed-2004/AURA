@@ -28,6 +28,13 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import Base
 
 
+class PdfTransferUsage(Base):
+    __tablename__ = "pdf_transfer_usage"
+    __table_args__ = (CheckConstraint("reserved_bytes >= 0", name="positive_transfer"),)
+    month_utc: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    reserved_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
 class SourceStatus(StrEnum):
     PENDING = "pending"
     PARSING = "parsing"

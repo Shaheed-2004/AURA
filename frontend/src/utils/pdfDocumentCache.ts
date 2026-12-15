@@ -31,6 +31,17 @@ const docInFlight = new Map<string, Promise<pdfjsLib.PDFDocumentProxy>>();
 const snapshotInFlight = new Set<string>();
 const pageBitmapCache = new Map<string, CachedPageBitmap>();
 
+let generation = 0;
+
+export function clearPdfCache(): void {
+  generation++;
+  for (const entry of docCache.values()) void entry.loadingTask.destroy().catch(() => {});
+  docCache.clear();
+  docInFlight.clear();
+  snapshotInFlight.clear();
+  pageBitmapCache.clear();
+}
+
 export function makeDocCacheKey(workspaceId: string, sourceId: string): string {
   return `${workspaceId}::${sourceId}`;
 }
@@ -85,6 +96,13 @@ export function putCachedPageBitmap(key: string, entry: CachedPageBitmap): void 
     const oldestKey = pageBitmapCache.keys().next().value;
     if (oldestKey) pageBitmapCache.delete(oldestKey);
     else break;
+  }
+}
+
+export function invalidateWorkspacePdfs(workspaceId: string): void {
+  const prefix = workspaceId + '::';
+  for (const key of new Set([...docCache.keys(), ...docInFlight.keys()])) {
+    if (key.startsWith(prefix)) invalidateCachedPdfDocument(workspaceId, key.slice(prefix.length));
   }
 }
 
@@ -189,11 +207,13 @@ export async function loadCachedPdfDocument(
     return existingPromise;
   }
 
+  const started = generation;
   const promise = (async () => {
     const bytes = await apiClient.getSourceFileData(workspaceId, sourceId);
     const loadingTask = pdfjsLib.getDocument({ data: bytes });
     try {
       const doc = await loadingTask.promise;
+      if (started !== generation || !docInFlight.has(key)) throw new Error('PDF closed.');
       touchDocLru(key, {
         doc,
         loadingTask,

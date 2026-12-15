@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from dataclasses import replace
+from textwrap import fill
 from uuid import UUID
 
 import pymupdf
@@ -11,6 +13,7 @@ from app.db.models import DocType, ExtractionMethod
 from app.documents.chunker import chunk_extracted_pages
 from app.documents.pdf_extractor import ExtractedPage, run_in_pymupdf_thread
 from app.embeddings.offline_provider import DeterministicOfflineEmbeddingProvider
+from app.embeddings.protocol import EmbeddingProvider
 from app.repositories.protocols import DemoSeedSourceSpec, Phase1Store
 from app.retrieval.service import HybridRetrievalService
 from app.services.curriculum_audit import ALGORITHM_VERSION, CurriculumAuditService
@@ -27,14 +30,15 @@ def _build_pdf_bytes(title: str, pages_text: list[str]) -> bytes:
         for idx, body in enumerate(pages_text, start=1):
             page = doc.new_page(width=595, height=842)
             text_block = f"{title}\nPage {idx}\n\n{body}"
-            page.insert_text((50, 72), text_block, fontsize=11)
-        return doc.tobytes()
+            wrapped = "\n".join(fill(line, width=76) for line in text_block.split("\n"))
+            page.insert_text((50, 72), wrapped, fontsize=11)
+        return doc.tobytes(no_new_id=True)
     finally:
         doc.close()
 
 
 async def _make_demo_source_spec(
-    provider: DeterministicOfflineEmbeddingProvider,
+    provider: EmbeddingProvider,
     *,
     source_id: UUID,
     filename: str,
@@ -80,6 +84,14 @@ async def seed_offline_demo_corpus(
 ) -> None:
     """Seed the read-only demo workspace and two lightweight academic PDFs in offline mode."""
     provider = DeterministicOfflineEmbeddingProvider(settings.embedding_dimensions)
+    await seed_demo_corpus(store=store, object_storage=object_storage, settings=settings,
+                           provider=provider)
+
+
+async def seed_demo_corpus(
+    *, store: Phase1Store, object_storage: ObjectStorage, settings: Settings,
+    provider: EmbeddingProvider,
+) -> None:
     syllabus_spec, syllabus_pdf = await _make_demo_source_spec(
         provider,
         source_id=DEMO_SYLLABUS_SOURCE_ID,
@@ -158,3 +170,34 @@ async def seed_offline_demo_corpus(
         syllabus_source_id=DEMO_SYLLABUS_SOURCE_ID, comparison_source_ids=comparisons,
         algorithm_version=ALGORITHM_VERSION, result_json=result,
     )
+
+
+async def seed_live_demo() -> None:
+    """Explicit deployment step. Never invoke paid/provider work at startup."""
+    from app.db.session import create_engine_and_sessionmaker
+    from app.embeddings.google_provider import GoogleEmbeddingProvider
+    from app.repositories.postgres import PostgresPhase1Store
+    from app.storage.s3_adapter import S3CompatibleStorageAdapter
+
+    settings = Settings()
+    if settings.offline_demo_mode:
+        raise RuntimeError("Live demo seeding requires a live configuration.")
+    engine, sessions = create_engine_and_sessionmaker(settings)
+    try:
+        store = PostgresPhase1Store(sessions)
+        workspace = UUID(settings.demo_workspace_id)
+        existing = await store.get_curriculum_audit(
+            workspace, DEMO_AUDIT_ID, RESERVED_DEMO_OWNER_ID, allow_demo=True,
+        )
+        if existing and existing.status == "ready" and existing.algorithm_version == ALGORITHM_VERSION:
+            return
+        await seed_demo_corpus(
+            store=store, object_storage=S3CompatibleStorageAdapter.from_settings(settings),
+            settings=settings, provider=GoogleEmbeddingProvider.from_settings(settings),
+        )
+    finally:
+        await engine.dispose()
+
+
+if __name__ == "__main__":
+    asyncio.run(seed_live_demo())

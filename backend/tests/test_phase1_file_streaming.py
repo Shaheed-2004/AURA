@@ -76,3 +76,10 @@ async def test_file_streaming_full_range_304_and_416_contracts(
     assert r_304.content == b""
     assert r_304.headers["etag"] == etag
     assert r_304.headers["cache-control"] == "private, max-age=86400"
+
+
+def test_range_header_rejects_oversized_or_non_ascii_numbers():
+    from app.api.routes.sources import _parse_single_byte_range
+
+    assert _parse_single_byte_range("bytes=" + "7" * 5000 + "-", 256) is None
+    assert _parse_single_byte_range("bytes=²-4", 256) is None

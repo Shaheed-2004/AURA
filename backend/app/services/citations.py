@@ -1,13 +1,35 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 from uuid import UUID
 
+from app.providers.offline_provider import offline_question_terms
 from app.retrieval.rrf import FusedChunk
 
 _MARKERS = re.compile(r"\[\s*([0-9]+(?:\s*,\s*[0-9]+)*)\s*\]")
+
+
+# Some models use full-width brackets with optional line references despite the requested [index] format.
+# Only the excerpt index is meaningful. PDF locations always come from stored chunks.
+_PROVIDER_REF = re.compile(r"【([1-9][0-9]{0,5})(?:†L[0-9]{1,8}(?:-L?[0-9]{1,8})?)?】")
+
+
+async def normalize_pdf_citations(stream: AsyncIterator[str]) -> AsyncIterator[str]:
+    """Convert provider references without buffering the entire response."""
+    pending = ""
+    async for delta in stream:
+        text = pending + delta
+        pending = ""
+        start = text.rfind("【")
+        if start >= 0 and len(text) - start < 32 and "】" not in text[start:]:
+            pending = text[start:]
+            text = text[:start]
+        if text:
+            yield _PROVIDER_REF.sub(r"[\1]", text)
+    if pending:
+        yield pending
 
 
 def extract_citation_indices(answer_text: str, item_count: int) -> list[int]:
@@ -41,8 +63,37 @@ def extract_and_validate_citations(
         if chunk.chunk_id in seen:
             continue
         seen.add(chunk.chunk_id)
-        items.append(chunk_citation(chunk))
+        citation = chunk_citation(chunk)
+        if len(chunk.page_segments_json) > 1:
+            _focus_cited_page(citation, chunk, answer_text)
+        items.append(citation)
     return items
+
+
+def _focus_cited_page(citation: dict[str, Any], chunk: FusedChunk, answer: str) -> None:
+    """Keep the whole range unless one stored segment clearly matches the answer."""
+    terms = offline_question_terms(answer)
+    ranked = sorted(
+        (
+            (len(terms & offline_question_terms(str(seg.get("text", "")))), seg)
+            for seg in chunk.page_segments_json
+        ),
+        key=lambda item: item[0],
+        reverse=True,
+    )
+    score, best = ranked[0]
+    page = best.get("page_number")
+    method = best.get("extraction_method")
+    if score < 2 or score == ranked[1][0]:
+        return
+    if type(page) is not int or not chunk.page_start <= page <= chunk.page_end:
+        return
+    if method not in ("ocr", "embedded"):
+        return
+    citation.update(
+        page_start=page, page_end=page, extraction_method=method,
+        excerpt=" ".join(best["text"].split())[:320].rstrip(),
+    )
 
 
 def chunk_citation(chunk: FusedChunk) -> dict[str, Any]:

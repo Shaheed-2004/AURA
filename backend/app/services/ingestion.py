@@ -26,6 +26,7 @@ from app.documents.pdf_extractor import (
 )
 from app.embeddings.protocol import EmbeddingProviderError
 from app.repositories.protocols import Phase1Store, SourceAbortedError, SourceRecord
+from app.storage.budget import reserve_pdf_read
 from app.storage.protocol import ObjectStorage
 
 logger = logging.getLogger("aura.ingestion")
@@ -236,7 +237,7 @@ class IngestionService:
                         await self._object_storage.delete_object(object_key)
                     except Exception:
                         logger.exception(
-                            "Failed compensating remote delete for object_key=%s", object_key
+                            "Failed compensating remote delete for object %s", acquired.stored_object.id
                         )
                 await self._store.rollback_failed_upload(acquired.stored_object.id)
                 raise
@@ -259,8 +260,8 @@ class IngestionService:
                         await self._store.delete_stored_object_row(del_res.stored_object_id)
                     except Exception:
                         logger.exception(
-                            "Failed compensating ref release for object_key=%s",
-                            del_res.object_key,
+                            "Failed compensating ref release for object %s",
+                            del_res.stored_object_id,
                         )
                 raise
 
@@ -291,6 +292,7 @@ class IngestionService:
         scope = (source_id, source.workspace_id, source.owner_id)
 
         try:
+            await reserve_pdf_read(self._store, self._settings, source.size_bytes)
             stream = await self._object_storage.get_object_range(source.object_key)
             buf = bytearray()
             async for chunk in stream.body:
@@ -350,6 +352,10 @@ class IngestionService:
             return
         except SourceAbortedError:
             raise
+        except AppError as exc:
+            code = exc.code
+            message = exc.message
+            retryable = exc.retryable
         except EmbeddingProviderError as exc:
             code = "EMBEDDING_PROVIDER_FAILED"
             message = "Document indexing failed while generating embeddings."

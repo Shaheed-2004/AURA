@@ -23,7 +23,7 @@ from app.providers.router import FailoverLLMRouter, close_stream
 from app.repositories.protocols import Phase1Store, conversation_not_found
 from app.retrieval.rrf import FusedChunk
 from app.retrieval.service import HybridRetrievalService
-from app.services.citations import extract_and_validate_citations
+from app.services.citations import extract_and_validate_citations, normalize_pdf_citations
 from app.services.context_budget import (
     MAX_CONTEXT_TOKENS,
     MAX_HISTORY_TURNS,
@@ -274,7 +274,7 @@ class QAService:
                 output = []
                 stream = self._llm.stream(prompts, preferred_provider=prepared.preferred_provider)
                 async with close_stream(stream):
-                    async for delta in stream:
+                    async for delta in normalize_pdf_citations(stream):
                         if await is_disconnected():
                             return
                         output.append(delta)

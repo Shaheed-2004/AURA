@@ -114,6 +114,19 @@ export interface AuraApiClient {
   ): Promise<CreateAuditAccepted>;
 }
 
+export function workspaceUsage(workspaces: readonly Workspace[]) {
+  return workspaces.reduce(
+    (usage, workspace) => {
+      if (!workspace.is_demo) {
+        usage.sourceCount += workspace.source_count;
+        usage.storageBytes += workspace.storage_used_bytes;
+      }
+      return usage;
+    },
+    { sourceCount: 0, storageBytes: 0 },
+  );
+}
+
 function isJwt(token: unknown): token is string {
   return typeof token === 'string' && /^[\w-]+\.[\w-]+\.[\w-]+$/.test(token);
 }
@@ -338,6 +351,14 @@ export class HttpAuraApiClient implements AuraApiClient {
       }),
     });
     if (!res.ok) {
+      if (res.status === 403 && (await res.json().catch(() => null))?.code === 'INVALID_ORIGIN') {
+        throw new ApiClientError(403, {
+          code: 'INVALID_ORIGIN',
+          message: 'Sign-in is unavailable on this domain. You can still open the read-only demo.',
+          retryable: false,
+          request_id: crypto.randomUUID(),
+        });
+      }
       throw new ApiClientError(res.status, {
         code: signup ? 'SIGNUP_FAILED' : 'AUTH_FAILED',
         message: signup
@@ -468,7 +489,9 @@ export class HttpAuraApiClient implements AuraApiClient {
     if (!res.ok) {
       throw new ApiClientError(res.status, {
         code: 'FILE_FETCH_FAILED',
-        message: 'Could not load PDF file stream.',
+        message: res.status === 503 && (await res.json().catch(() => null))?.error?.code === 'PDF_TRANSFER_LIMIT_REACHED'
+          ? 'The monthly PDF transfer limit has been reached. Please retry next month.'
+          : 'Could not load PDF file stream.',
         retryable: res.status >= 500,
         request_id: crypto.randomUUID(),
       });
@@ -479,13 +502,7 @@ export class HttpAuraApiClient implements AuraApiClient {
 
   async getUserQuotaUsage(): Promise<{ sourceCount: number; storageBytes: number }> {
     const { items } = await this.listWorkspaces();
-    return items.reduce(
-      (acc, ws) => ({
-        sourceCount: acc.sourceCount + ws.source_count,
-        storageBytes: acc.storageBytes + ws.storage_used_bytes,
-      }),
-      { sourceCount: 0, storageBytes: 0 },
-    );
+    return workspaceUsage(items);
   }
 
   listConversations(workspaceId: string): Promise<{ items: Conversation[] }> {

@@ -79,6 +79,7 @@ class Settings(BaseSettings):
     max_user_sources: int = Field(default=10, ge=1)
     max_global_object_storage_mb: int = Field(default=4500, ge=1)
     max_global_db_usage_mb: int = Field(default=850, ge=1)
+    max_monthly_pdf_transfer_mb: int = Field(default=3000, ge=1)
     ocr_min_text_chars: int = Field(default=40, ge=0)
     ocr_render_dpi: int = Field(default=150, ge=72, le=600)
     ocr_max_page_pixels: int = Field(default=12_000_000, ge=100_000)

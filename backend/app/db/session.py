@@ -70,6 +70,7 @@ def create_engine_and_sessionmaker(
         clean_url,
         connect_args=connect_args,
         pool_pre_ping=True,
+        hide_parameters=True,
         pool_size=5,
         max_overflow=5,
     )

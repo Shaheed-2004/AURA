@@ -38,6 +38,7 @@ from app.db.models import (
     DocType,
     Message,
     MessageRole,
+    PdfTransferUsage,
     SourceDocument,
     SourceStatus,
     StoredObject,
@@ -89,7 +90,12 @@ def _digest_lock_key(sha256: str) -> int:
 class PostgresPhase1Store:
     """Async SQLAlchemy 2.0 implementation of Phase1Store for Neon Postgres."""
 
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self, session_factory: async_sessionmaker[AsyncSession], *,
+        max_user_sources: int = 10, max_user_bytes: int = 100 * 1024**2,
+    ) -> None:
+        self._max_user_sources = max_user_sources
+        self._max_user_bytes = max_user_bytes
         self._session_factory = session_factory
 
     @staticmethod
@@ -835,6 +841,19 @@ class PostgresPhase1Store:
             val = (await session.execute(stmt)).scalar_one()
             return int(val or 0)
 
+    async def reserve_pdf_transfer(self, month: int, size: int, limit: int) -> bool:
+        if size > limit:
+            return False
+        usage = PdfTransferUsage
+        stmt = pg_insert(usage).values(month_utc=month, reserved_bytes=size)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[usage.month_utc],
+            set_={"reserved_bytes": usage.reserved_bytes + size},
+            where=usage.reserved_bytes + size <= limit,
+        ).returning(usage.month_utc)
+        async with self._session_factory.begin() as session:
+            return (await session.scalar(stmt)) is not None
+
     async def get_global_db_usage_bytes(self) -> int:
         async with self._session_factory() as session:
             val = (
@@ -919,6 +938,25 @@ class PostgresPhase1Store:
                 )
             await asyncio.sleep(0.05)
 
+    async def _check_source_capacity(
+        self, session: AsyncSession, owner_id: str, size: int,
+    ) -> None:
+        # Serialize the final quota check through commit across all of an owner's spaces.
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(71, hashtext(:owner))"), {"owner": owner_id}
+        )
+        count, used = (await session.execute(
+            select(func.count(SourceDocument.id), func.coalesce(func.sum(StoredObject.size_bytes), 0))
+            .select_from(SourceDocument).join(StoredObject)
+            .where(SourceDocument.owner_id == owner_id, SourceDocument.status != SourceStatus.DELETING)
+        )).one()
+        if count >= self._max_user_sources:
+            raise AppError(status_code=422, code="USER_SOURCE_QUOTA_EXCEEDED",
+                           message="Account source limit reached.")
+        if used + size > self._max_user_bytes:
+            raise AppError(status_code=422, code="USER_STORAGE_QUOTA_EXCEEDED",
+                           message="Account storage limit reached.")
+
     async def mark_stored_object_ready_and_create_source(
         self,
         *,
@@ -952,6 +990,7 @@ class PostgresPhase1Store:
                     code="WORKSPACE_NOT_FOUND",
                     message="Workspace was not found.",
                 )
+            await self._check_source_capacity(session, owner_id, obj.size_bytes)
             now = _utcnow()
             obj.state = "ready"
             obj.ref_count += 1
@@ -1010,6 +1049,7 @@ class PostgresPhase1Store:
                     code="WORKSPACE_NOT_FOUND",
                     message="Workspace was not found.",
                 )
+            await self._check_source_capacity(session, owner_id, obj.size_bytes)
             now = _utcnow()
             ws.updated_at = now
             src = SourceDocument(
@@ -1816,6 +1856,8 @@ class PostgresPhase1Store:
                 )
                 session.add(ws)
                 await session.flush()
+            elif not ws.is_demo or ws.owner_id != RESERVED_DEMO_OWNER_ID:
+                raise RuntimeError("Reserved workspace ID is already owned.")
             else:
                 ws.name = workspace_name
 
@@ -1846,6 +1888,11 @@ class PostgresPhase1Store:
                         select(SourceDocument).where(SourceDocument.id == spec.source_id)
                     )
                 ).scalar_one_or_none()
+                if src is not None and (
+                    src.workspace_id != workspace_id or src.owner_id != RESERVED_DEMO_OWNER_ID
+                    or src.stored_object_id != obj.id
+                ):
+                    raise RuntimeError("Refusing to overwrite a different demo source.")
                 if src is None:
                     src = SourceDocument(
                         id=spec.source_id,

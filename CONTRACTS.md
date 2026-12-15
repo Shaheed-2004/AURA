@@ -19,6 +19,11 @@ CREATE TYPE message_role AS ENUM ('user','assistant');
 ### Tables and exact columns
 
 ```sql
+pdf_transfer_usage (
+  month_utc integer PRIMARY KEY,
+  reserved_bytes bigint NOT NULL CHECK (reserved_bytes >= 0)
+)
+
 workspaces (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   owner_id text NOT NULL,
@@ -158,6 +163,7 @@ All queries still include explicit workspace/owner predicates; indexes are not a
 ### Quota and deduplication invariants
 
 - `MAX_USER_SOURCES` counts a user's active source rows across all owned workspaces. `MAX_USER_STORAGE_MB` counts logical PDF bytes per user even when bytes are deduplicated. Also enforce project-wide circuit breakers: `MAX_GLOBAL_OBJECT_STORAGE_MB` checks unique stored-object bytes, and `MAX_GLOBAL_DB_USAGE_MB` checks `pg_database_size`; reject new ingestion before the configured headroom is consumed. Per-user quotas alone do not cap aggregate usage.
+- Before a storage GET, atomically reserve the full object or requested range against the UTC month (YYYYMM). 304 and rejected requests consume no PDF bytes. Failed or cancelled storage reads retain their reservation. Exhaustion yields 503 PDF_TRANSFER_LIMIT_REACHED or a retryable ingestion failure. This estimate excludes SQL traffic and other consumers.
 - A source references one `stored_objects` row. `ref_count` must equal referencing source rows. On duplicate SHA-256, reuse the existing object only in `ready` state and increment ref count atomically. Serialize first-upload races on the digest; compensate/remove partial object on failed metadata commit.
 - Source deletion atomically removes derived records and source reference, then deletes remote object only when the final reference count becomes zero. `deleting` and recovery paths handle partial failures idempotently.
 - `processed_pages` ranges from 0 through `total_pages`; `total_pages` is populated after PyMuPDF validation. Enforce `processed_pages <= total_pages` once total_pages is non-null. Retry increments `ingestion_attempt` atomically; worker writes require the current attempt. Refresh `heartbeat_at` on each successful page/batch/stage progress; the stale watchdog measures time since heartbeat, not total job duration. Files over 500 pages return `413 PDF_PAGE_LIMIT_EXCEEDED`. Files requiring OCR on more than 40 pages return `413 OCR_PAGE_LIMIT_EXCEEDED` before embedding/indexing, with the user-facing message: “This PDF has more scanned pages than this free demo can process. Upload chapters separately or provide a searchable PDF.” Explain the same recovery path in the UI.
@@ -299,6 +305,7 @@ Each message is UTF-8 `event: <name>\ndata: <JSON>\n\n`. All payloads include `r
 | `MAX_USER_SOURCES` | `10` | Active source count per user |
 | `MAX_GLOBAL_OBJECT_STORAGE_MB` | `4500` | Circuit breaker under current Neon object-storage allowance |
 | `MAX_GLOBAL_DB_USAGE_MB` | `850` | Circuit breaker under current Neon database allowance |
+| `MAX_MONTHLY_PDF_TRANSFER_MB` | `3000` | Monthly PDF read budget in MiB, shared across ingestion, retries, demo and viewer reads |
 | `OCR_MIN_TEXT_CHARS` | `40` | Below this page text length, OCR is required |
 | `OCR_RENDER_DPI` | `150` | Page rasterization target |
 | `OCR_MAX_PAGE_PIXELS` | `12000000` | Raster resource ceiling |
@@ -326,7 +333,7 @@ Each message is UTF-8 `event: <name>\ndata: <JSON>\n\n`. All payloads include `r
 | `LLM_REQUEST_TIMEOUT_SECONDS` | `60` | Provider timeout |
 | `WEB_SEARCH_PROVIDER` | `none` | Optional web fallback, `none\|tavily` |
 | `TAVILY_API_KEY` | `replace-me` | Server-only Tavily credential |
-| `TRUSTED_PROXY_HOSTS` | `127.0.0.1,::1,testclient` | Comma-separated proxy hosts trusted to supply `X-Forwarded-For` |
+| `TRUSTED_PROXY_HOSTS` | `127.0.0.1,::1,testclient` | Trusted proxy hosts, or `azure-container-apps` only behind mandatory ACA ingress with Uvicorn proxy processing disabled (rightmost IP only) |
 | `RATE_LIMIT_USER_PER_MINUTE` | `20` | Authenticated request rate |
 | `RATE_LIMIT_IP_PER_MINUTE` | `10` | Anonymous/demo IP rate |
 | `RATE_LIMIT_UPLOADS_PER_HOUR` | `10` | Per-user upload rate; independent of source quota |

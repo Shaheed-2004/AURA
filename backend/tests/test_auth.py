@@ -186,3 +186,20 @@ async def test_auth_session_rejects_expired_wrong_aud_and_alg_none(
             )
             assert res.status_code == 401
             assert res.json()["error"]["code"] == "INVALID_AUTH_TOKEN"
+
+
+async def test_invalid_key_use_is_rejected(jwt_test_kit):
+    public = jwt_test_kit["rsa_priv"].public_key()
+    key = dict(json.loads(RSAAlgorithm.to_jwk(public)), use="enc", kid="wrong-use")
+    verifier = NeonAuthVerifier(
+        jwt_test_kit["app"].state.settings, StaticJWKSProvider({"keys": [key]})
+    )
+    token = _sign_token(
+        private_key=jwt_test_kit["rsa_priv"], alg="RS256", kid="wrong-use",
+        sub="fixture", issuer=jwt_test_kit["issuer"], audience=jwt_test_kit["audience"],
+    )
+    from app.core.errors import AppError
+
+    with pytest.raises(AppError) as exc:
+        await verifier.verify_token(token)
+    assert exc.value.status_code == 401

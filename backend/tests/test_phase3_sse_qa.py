@@ -405,9 +405,46 @@ async def test_gemini_eof_without_finish_reason_does_not_failover_or_persist(own
     assert (await client.get(base + "/conversations")).json() == {"items": []}
 
 
+async def test_streamed_line_reference_uses_only_the_retrieved_excerpt(owned) -> None:
+    app, client, workspace, _, source, _, _ = owned
+    primary = Provider("groq", ["Claim【", "1†L99-", "L100】. More【1†L2】"])
+    app.state.qa_service = _mock_live_service(app, FailoverLLMRouter(primary))
+    base = f"/api/workspaces/{workspace.id}"
+    frames = _frames(
+        await client.post(
+            base + "/questions",
+            json={"question": _IN_SCOPE, "selected_source_ids": [str(source)]},
+        )
+    )
+    assert frames[-1][0] == "done"
+    assert "".join(data["text"] for name, data in frames if name == "token") == "Claim[1]. More[1]"
+    citation, = _payload(frames, "citations")["items"]
+    assert citation["source_id"] == str(source)
+    assert citation["page_start"] != 99
+
+
+async def test_plain_bracket_reference_survives_streaming_and_history(owned) -> None:
+    app, client, workspace, _, source, _, _ = owned
+    provider = Provider("groq", ["23 tasks【", "1", "】."])
+    app.state.qa_service = _mock_live_service(app, FailoverLLMRouter(provider))
+    base = f"/api/workspaces/{workspace.id}"
+    frames = _frames(
+        await client.post(
+            base + "/questions",
+            json={"question": _IN_SCOPE, "selected_source_ids": [str(source)]},
+        )
+    )
+    assert frames[-1][0] == "done"
+    assert "".join(data["text"] for name, data in frames if name == "token") == "23 tasks[1]."
+    conversation = frames[-1][1]["conversation_id"]
+    messages = (await client.get(f"{base}/conversations/{conversation}/messages")).json()["items"]
+    assert messages[-1]["content"] == "23 tasks[1]."
+    assert messages[-1]["citations_json"][0]["source_id"] == str(source)
+
+
 async def test_grounded_answer_with_zero_valid_citations_errors_without_persisting(owned) -> None:
     app, client, workspace, _, source, _, _ = owned
-    primary = Provider("groq", ["Claim [99]."])
+    primary = Provider("groq", ["Claim [99].【99】【99†L1-L2】【1†invalid】"])
     app.state.qa_service = _mock_live_service(app, FailoverLLMRouter(primary))
     base = f"/api/workspaces/{workspace.id}"
     frames = _frames(

@@ -5,7 +5,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EndpointConnectionError
 
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -138,3 +138,20 @@ def test_s3_adapter_from_settings_configures_neon_checksum_and_s3v4() -> None:
     assert cfg.s3 == {"addressing_style": "path"}
     assert cfg.request_checksum_calculation == "when_required"
     assert cfg.response_checksum_validation == "when_required"
+
+
+async def test_s3_adapter_put_object_wraps_botocore_error_as_502() -> None:
+    mock_client = MagicMock()
+    mock_client.put_object.side_effect = EndpointConnectionError(
+        endpoint_url="https://storage.example.test"
+    )
+    adapter = S3CompatibleStorageAdapter(
+        bucket="coursework-pdfs", addressing_style="path", client=mock_client
+    )
+
+    with pytest.raises(AppError) as exc:
+        await adapter.put_object("sha256/abc.pdf", b"%PDF-1.7")
+
+    assert exc.value.status_code == 502
+    assert exc.value.code == "OBJECT_STORAGE_ERROR"
+    assert exc.value.retryable is True

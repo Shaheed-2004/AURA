@@ -6,6 +6,7 @@ import {
   chunkStreamTokens,
   computeIngestionPercent,
   findMatchingTextSpanIndices,
+  materializePdfFile,
   parseSseBuffer,
   resolveSelectedReadySources,
   validatePdfUpload,
@@ -29,6 +30,38 @@ test('validatePdfUpload accepts valid PDF within all limits and quotas', () => {
     currentUserStorageBytes: 10 * 1024 * 1024,
   });
   assert.equal(err, null);
+});
+
+test('validatePdfUpload accepts Android/cloud PDF MIME types like octet-stream and x-pdf', () => {
+  for (const mimeType of ['application/octet-stream', 'application/x-pdf', '']) {
+    const err = validatePdfUpload({
+      filename: 'Drive_Notes.pdf',
+      mimeType,
+      sizeBytes: 1024 * 1024,
+      currentUserSourceCount: 0,
+      currentUserStorageBytes: 0,
+    });
+    assert.equal(err, null, `expected MIME type "${mimeType}" to be accepted`);
+  }
+});
+
+test('materializePdfFile produces an independent in-memory File preserving metadata and bytes', async () => {
+  const rawBytes = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n');
+  const source = new File([rawBytes], 'Cloud_Lecture.pdf', {
+    type: 'application/octet-stream',
+    lastModified: 1700000000000,
+  });
+
+  const materialized = await materializePdfFile(source);
+  assert.notEqual(materialized, source);
+  assert.equal(materialized.name, 'Cloud_Lecture.pdf');
+  assert.equal(materialized.type, 'application/octet-stream');
+  assert.equal(materialized.lastModified, 1700000000000);
+  assert.deepEqual(new Uint8Array(await materialized.arrayBuffer()), rawBytes);
+
+  const untyped = new File([rawBytes], 'Untyped.pdf', { type: '' });
+  const materializedUntyped = await materializePdfFile(untyped);
+  assert.equal(materializedUntyped.type, 'application/pdf');
 });
 
 test('validatePdfUpload rejects files exceeding 40 MB', () => {

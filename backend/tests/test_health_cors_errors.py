@@ -78,9 +78,14 @@ async def test_unhandled_500_hides_stack_trace_and_uses_contract_envelope(
 
     transport = ASGITransport(app=app, raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
-        res = await client.get("/api/_test_boom")
+        res = await client.get(
+            "/api/_test_boom",
+            headers={"Origin": "http://localhost:3000"},
+        )
 
     assert res.status_code == 500
+    assert res.headers["access-control-allow-origin"] == "http://localhost:3000"
+    uuid.UUID(res.headers["X-Request-ID"])
     body = res.json()
     assert body["error"]["code"] == "INTERNAL_SERVER_ERROR"
     assert body["error"]["retryable"] is True

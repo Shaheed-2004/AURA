@@ -147,6 +147,10 @@ export function extractJwtSub(token: string): string | null {
   }
 }
 
+type FetchApiInit = RequestInit & {
+  bodyFactory?: () => BodyInit;
+};
+
 /**
  * Production HTTP client implementing CONTRACTS.md REST & SSE paths.
  * Activated when VITE_OFFLINE_DEMO_MODE is false and VITE_API_BASE_URL is set.
@@ -171,12 +175,20 @@ export class HttpAuraApiClient implements AuraApiClient {
     this.refreshing = null;
   }
 
-  private async fetchApi(path: string, init: RequestInit = {}): Promise<Response> {
+  private async fetchApi(path: string, init: FetchApiInit = {}): Promise<Response> {
+    const { bodyFactory, ...baseInit } = init;
     const token = this.accessToken;
     const generation = this.authGeneration;
-    const headers = new Headers(init.headers);
-    if (token) headers.set('Authorization', `Bearer ${token}`);
-    const response = await fetch(`${this.baseUrl}${path}`, { ...init, headers });
+    const buildRequestInit = (bearer: string | null): RequestInit => {
+      const headers = new Headers(baseInit.headers);
+      if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
+      return {
+        ...baseInit,
+        headers,
+        ...(bodyFactory ? { body: bodyFactory() } : {}),
+      };
+    };
+    const response = await fetch(`${this.baseUrl}${path}`, buildRequestInit(token));
     if (response.status !== 401 || !token || !this.neonUrl || generation !== this.authGeneration) {
       return response;
     }
@@ -185,7 +197,7 @@ export class HttpAuraApiClient implements AuraApiClient {
     const renewed = this.accessToken && this.accessToken !== token
       ? this.accessToken
       : await this.refreshAccessToken(originalSub);
-    init.signal?.throwIfAborted();
+    baseInit.signal?.throwIfAborted();
     if (!renewed) return response;
 
     const refreshedSub = extractJwtSub(renewed);
@@ -202,13 +214,14 @@ export class HttpAuraApiClient implements AuraApiClient {
     if (generation !== this.authGeneration) return response;
 
     void response.body?.cancel().catch(() => {});
-    headers.set('Authorization', `Bearer ${renewed}`);
-    return fetch(`${this.baseUrl}${path}`, { ...init, headers });
+    return fetch(`${this.baseUrl}${path}`, buildRequestInit(renewed));
   }
 
-  private async requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  private async requestJson<T>(path: string, init: FetchApiInit = {}): Promise<T> {
     const headers = new Headers(init.headers);
-    if (!(init.body instanceof FormData)) headers.set('Content-Type', 'application/json');
+    if (!(init.body instanceof FormData) && !init.bodyFactory) {
+      headers.set('Content-Type', 'application/json');
+    }
     const response = await this.fetchApi(path, { ...init, headers });
 
     if (response.status === 204) {
@@ -463,12 +476,14 @@ export class HttpAuraApiClient implements AuraApiClient {
     file: File,
     docType: DocType,
   ): Promise<SourceDocument> {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('doc_type', docType);
     return this.requestJson(`/workspaces/${workspaceId}/sources`, {
       method: 'POST',
-      body: formData,
+      bodyFactory: () => {
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('doc_type', docType);
+        return formData;
+      },
     });
   }
 

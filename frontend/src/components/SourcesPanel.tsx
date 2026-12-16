@@ -17,6 +17,7 @@ import {
   UPLOAD_LIMITS,
   computeIngestionPercent,
   formatBytes,
+  materializePdfFile,
   validatePdfUpload,
 } from '../utils/validation';
 import { Squircle } from './Squircle';
@@ -236,8 +237,30 @@ export const SourcesPanel = memo(function SourcesPanel({
       return;
     }
 
+    let bufferedFile: File;
     try {
-      await onQuickDropUpload(file, dropDocType);
+      bufferedFile = await materializePdfFile(file);
+    } catch {
+      setDropError(
+        'Could not read the selected PDF from cloud storage. Download it to your device and try again.',
+      );
+      return;
+    }
+
+    const bufferedErr = validatePdfUpload({
+      filename: bufferedFile.name,
+      mimeType: bufferedFile.type,
+      sizeBytes: bufferedFile.size,
+      currentUserSourceCount: quotaUsage.sourceCount,
+      currentUserStorageBytes: quotaUsage.storageBytes,
+    });
+    if (bufferedErr) {
+      setDropError(bufferedErr.message);
+      return;
+    }
+
+    try {
+      await onQuickDropUpload(bufferedFile, dropDocType);
     } catch (uploadErr) {
       setDropError(
         uploadErr instanceof Error ? uploadErr.message : 'Upload failed.',

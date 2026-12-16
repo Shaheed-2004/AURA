@@ -38,12 +38,19 @@ export interface UploadValidationError {
   message: string;
 }
 
+const ALLOWED_PDF_MIME_TYPES = new Set([
+  '',
+  'application/pdf',
+  'application/x-pdf',
+  'application/octet-stream',
+]);
+
 export function validatePdfUpload(
   input: UploadValidationInput,
 ): UploadValidationError | null {
   const lowerName = input.filename.trim().toLowerCase();
-  const isPdfMime =
-    input.mimeType === 'application/pdf' || input.mimeType === '';
+  const normalizedMime = input.mimeType.split(';')[0].trim().toLowerCase();
+  const isPdfMime = ALLOWED_PDF_MIME_TYPES.has(normalizedMime);
   if (!lowerName.endsWith('.pdf') || !isPdfMime) {
     return {
       code: 'INVALID_FILE_TYPE',
@@ -254,6 +261,18 @@ export function findMatchingTextSpanIndices(
     }
   }
   return matched;
+}
+
+/**
+ * Materializes a File (such as an Android cloud-storage content:// URI handle)
+ * into an independent in-memory File while the picker permission is fresh.
+ */
+export async function materializePdfFile(file: File): Promise<File> {
+  const bytes = await file.arrayBuffer();
+  return new File([bytes], file.name, {
+    type: file.type || 'application/pdf',
+    lastModified: file.lastModified,
+  });
 }
 
 export function formatBytes(bytes: number): string {

@@ -92,6 +92,60 @@ test('stream and file requests replay once with a refreshed bearer', async (t) =
   assert.deepEqual(apiCalls.map((url) => url.split('/').at(-1)), ['questions', 'questions', 'file', 'file']);
 });
 
+test('uploadSource builds a fresh FormData on 401 JWT refresh and retry', async (t) => {
+  const bodies: FormData[] = [];
+  const authHeaders: Array<string | null> = [];
+  const expectedDoc = {
+    id: 'src-1',
+    workspace_id: 'ws-1',
+    filename: 'drive.pdf',
+    doc_type: 'notes',
+    status: 'pending',
+    total_pages: null,
+    processed_pages: 0,
+    size_bytes: 12,
+    extraction_summary: {},
+    error_code: null,
+    error_message: null,
+    retryable: false,
+    created_at: '2026-11-01T00:00:00Z',
+    updated_at: '2026-11-01T00:00:00Z',
+  };
+
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (url === `${NEON}/get-session`) {
+      return Response.json({}, { headers: { 'set-auth-jwt': NEW_JWT } });
+    }
+    assert.equal(url, `${API}/workspaces/ws-1/sources`);
+    assert.equal(options.method, 'POST');
+    assert.ok(options.body instanceof FormData);
+    bodies.push(options.body);
+    const auth = new Headers(options.headers).get('Authorization');
+    authHeaders.push(auth);
+    if (auth === `Bearer ${OLD_JWT}`) {
+      return new Response(null, { status: 401 });
+    }
+    return Response.json(expectedDoc, { status: 202 });
+  });
+
+  const client = new HttpAuraApiClient(API, NEON);
+  client.setAccessToken(OLD_JWT);
+  const file = new File([new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55])], 'drive.pdf', {
+    type: 'application/pdf',
+  });
+
+  const result = await client.uploadSource('ws-1', file, 'notes');
+  assert.deepEqual(result, expectedDoc);
+  assert.deepEqual(authHeaders, [`Bearer ${OLD_JWT}`, `Bearer ${NEW_JWT}`]);
+  assert.equal(bodies.length, 2);
+  assert.notEqual(bodies[0], bodies[1]);
+
+  const retriedFile = bodies[1].get('file');
+  assert.ok(retriedFile instanceof File);
+  assert.equal(retriedFile.name, 'drive.pdf');
+  assert.equal(bodies[1].get('doc_type'), 'notes');
+});
+
 test('an invalid refreshed JWT produces one final 401', async (t) => {
   let requests = 0;
   let refreshes = 0;

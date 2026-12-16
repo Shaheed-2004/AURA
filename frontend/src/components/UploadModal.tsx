@@ -6,6 +6,7 @@ import type { UploadSourceOptions } from '../api/client';
 import {
   UPLOAD_LIMITS,
   formatBytes,
+  materializePdfFile,
   validatePdfUpload,
 } from '../utils/validation';
 
@@ -47,8 +48,10 @@ export function UploadModal({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [oversizedFile, setOversizedFile] = useState<File | null>(null);
+  const [readingFile, setReadingFile] = useState(false);
   const [compressing, setCompressing] = useState(false);
   const [compressionNote, setCompressionNote] = useState<string | null>(null);
+  const selectionSeqRef = useRef(0);
   const compressionAttempt = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -63,8 +66,10 @@ export function UploadModal({
       setError(null);
       setSelectedFile(null);
       setOversizedFile(null);
+      setReadingFile(false);
       setCompressing(false);
       setCompressionNote(null);
+      selectionSeqRef.current += 1;
       compressionAttempt.current += 1;
       setIsDragging(false);
       return;
@@ -86,21 +91,54 @@ export function UploadModal({
     currentUserStorageBytes: quotaUsage.storageBytes,
   });
 
-  const pickFile = (file: File | null) => {
+  const pickFile = async (file: File | null) => {
     if (!file) return;
+    const seq = ++selectionSeqRef.current;
     compressionAttempt.current += 1;
+    setReadingFile(false);
     setCompressing(false);
     setError(null);
     setSelectedFile(null);
     setOversizedFile(null);
     setCompressionNote(null);
-    const clientErr = validateFile(file);
-    if (clientErr?.code === 'FILE_TOO_LARGE' && file.size <= UPLOAD_LIMITS.MAX_USER_STORAGE_BYTES) {
-      setOversizedFile(file);
+
+    const preErr = validateFile(file);
+    const canOfferCompression =
+      preErr?.code === 'FILE_TOO_LARGE' &&
+      file.size <= UPLOAD_LIMITS.MAX_USER_STORAGE_BYTES;
+    if (preErr && !canOfferCompression) {
+      setError(preErr.message);
+      return;
+    }
+
+    setReadingFile(true);
+    let buffered: File;
+    try {
+      buffered = await materializePdfFile(file);
+    } catch {
+      if (seq !== selectionSeqRef.current) return;
+      setSelectedFile(null);
+      setOversizedFile(null);
+      setReadingFile(false);
+      setError(
+        'Could not read the selected PDF from cloud storage. Download it to your device and try again.',
+      );
+      return;
+    }
+
+    if (seq !== selectionSeqRef.current) return;
+    setReadingFile(false);
+
+    const clientErr = validateFile(buffered);
+    if (
+      clientErr?.code === 'FILE_TOO_LARGE' &&
+      buffered.size <= UPLOAD_LIMITS.MAX_USER_STORAGE_BYTES
+    ) {
+      setOversizedFile(buffered);
     } else if (clientErr) {
       setError(clientErr.message);
     } else {
-      setSelectedFile(file);
+      setSelectedFile(buffered);
     }
   };
 
@@ -136,6 +174,7 @@ export function UploadModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (readingFile) return;
     if (!selectedFile) {
       setError('Select a PDF document to upload.');
       return;
@@ -334,7 +373,7 @@ export function UploadModal({
                 e.preventDefault();
                 setIsDragging(false);
                 const file = e.dataTransfer.files?.[0] ?? null;
-                pickFile(file);
+                void pickFile(file);
               }}
               className={`p-7 text-center transition-colors ${
                 isDragging
@@ -346,7 +385,19 @@ export function UploadModal({
               className="w-6 h-6 text-[#A66A14] dark:text-[#E2A44D] mx-auto mb-2.5"
               aria-hidden="true"
             />
-            {selectedFile ? (
+            {readingFile ? (
+              <div className="space-y-1">
+                <p
+                  role="status"
+                  className="text-sm font-medium text-[#141518] dark:text-[#F4F4F5]"
+                >
+                  Reading PDF…
+                </p>
+                <p className="text-xs text-[#71717A] dark:text-[#9CA3AF]">
+                  Preparing your document for upload
+                </p>
+              </div>
+            ) : selectedFile ? (
               <div className="space-y-1">
                 <p className="text-sm font-medium text-[#141518] dark:text-[#F4F4F5] break-all">
                   {selectedFile.name}
@@ -386,7 +437,7 @@ export function UploadModal({
               accept="application/pdf,.pdf"
               className="hidden"
               onChange={(e) => {
-                pickFile(e.target.files?.[0] ?? null);
+                void pickFile(e.target.files?.[0] ?? null);
                 e.target.value = '';
               }}
             />
@@ -508,7 +559,7 @@ export function UploadModal({
                 radius={12}
                 surface="solid"
                 type="submit"
-                disabled={!selectedFile || uploading}
+                disabled={!selectedFile || readingFile || uploading}
                 className="px-4 py-2 text-xs font-semibold text-white dark:text-[#111215] bg-[#141518] dark:bg-[#E2A44D] hover:bg-[#27272A] dark:hover:bg-[#EBB364] transition-colors disabled:opacity-40"
               >
                 {uploading ? 'Uploading…' : 'Upload & Enter Studio'}

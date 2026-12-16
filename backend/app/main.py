@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api.router import api_router
 from app.core.auth import NeonAuthVerifier
 from app.core.config import Settings, get_settings
-from app.core.errors import register_exception_handlers
+from app.core.errors import build_error_response, get_request_id, register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestIDMiddleware
 from app.core.rate_limit import InMemorySlidingWindowRateLimiter, RateLimiter
@@ -35,6 +37,45 @@ from app.services.watchdog import run_startup_reconciliation, watchdog_loop
 from app.storage.memory import InMemoryObjectStorage
 from app.storage.protocol import ObjectStorage
 from app.storage.s3_adapter import S3CompatibleStorageAdapter
+
+logger = logging.getLogger("aura.errors")
+
+
+class UnhandledExceptionMiddleware:
+    """Pure ASGI middleware catching unhandled exceptions inside CORSMiddleware."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        response_started = False
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        except Exception:
+            if response_started:
+                raise
+            request = Request(scope, receive=receive)
+            request_id = get_request_id(request)
+            logger.exception("Unhandled server error request_id=%s", request_id)
+            response = build_error_response(
+                request=request,
+                status_code=500,
+                code="INTERNAL_SERVER_ERROR",
+                message="An unexpected error occurred.",
+                retryable=True,
+            )
+            await response(scope, receive, send)
 
 
 def create_app(
@@ -187,7 +228,8 @@ def create_app(
 
     register_exception_handlers(app)
 
-    # RequestIDMiddleware runs inside CORSMiddleware so CORS headers wrap errors too
+    # Starlette applies add_middleware LIFO: CORSMiddleware (outer) -> RequestIDMiddleware -> UnhandledExceptionMiddleware (inner)
+    app.add_middleware(UnhandledExceptionMiddleware)
     app.add_middleware(RequestIDMiddleware)
     app.add_middleware(
         CORSMiddleware,

@@ -6,7 +6,7 @@ from typing import Any, BinaryIO
 
 import boto3
 from botocore.config import Config as BotoConfig
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from app.core.config import Settings
 from app.core.errors import AppError
@@ -89,7 +89,7 @@ class S3CompatibleStorageAdapter:
                 Body=data,
                 ContentType=content_type,
             )
-        except ClientError as exc:
+        except (ClientError, BotoCoreError) as exc:
             raise AppError(
                 status_code=502,
                 code="OBJECT_STORAGE_ERROR",
@@ -116,8 +116,8 @@ class S3CompatibleStorageAdapter:
                 Bucket=self._bucket,
                 Key=key,
             )
-        except ClientError as exc:
-            if self._is_not_found(exc):
+        except (ClientError, BotoCoreError) as exc:
+            if isinstance(exc, ClientError) and self._is_not_found(exc):
                 return None
             raise AppError(
                 status_code=502,
@@ -148,8 +148,8 @@ class S3CompatibleStorageAdapter:
 
         try:
             response = await asyncio.to_thread(self._client.get_object, **params)
-        except ClientError as exc:
-            if self._is_not_found(exc):
+        except (ClientError, BotoCoreError) as exc:
+            if isinstance(exc, ClientError) and self._is_not_found(exc):
                 raise AppError(
                     status_code=404,
                     code="SOURCE_FILE_NOT_FOUND",
@@ -200,8 +200,8 @@ class S3CompatibleStorageAdapter:
                 Bucket=self._bucket,
                 Key=key,
             )
-        except ClientError as exc:
-            if self._is_not_found(exc):
+        except (ClientError, BotoCoreError) as exc:
+            if isinstance(exc, ClientError) and self._is_not_found(exc):
                 return
             raise AppError(
                 status_code=502,

@@ -330,3 +330,57 @@ test('quota totals use the existing workspace list and exclude the public demo',
   assert.deepEqual(workspaceUsage(items.slice(1)), { sourceCount: 1, storageBytes: 883 });
   assert.deepEqual(workspaceUsage([]), { sourceCount: 0, storageBytes: 0 });
 });
+
+test('upload reports transfer completion before the server accepts or rejects the PDF', async (t) => {
+  class UploadRequest {
+    upload = { onload: () => {} };
+    status = 202;
+    statusText = '';
+    responseText = '{"id":"source-1"}';
+    onload = () => {};
+    open(method: string, url: string) {
+      assert.equal(method, 'POST');
+      assert.equal(url, API + '/workspaces/ws-1/sources');
+    }
+    setRequestHeader(name: string, value: string) {
+      assert.equal(name, 'authorization');
+      assert.equal(value, 'Bearer ' + OLD_JWT);
+    }
+    getResponseHeader() { return '15'; }
+    send(body: FormData) {
+      assert.equal(body.get('doc_type'), 'notes');
+      request = this;
+    }
+  }
+  let request!: UploadRequest;
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'XMLHttpRequest');
+  Object.defineProperty(globalThis, 'XMLHttpRequest', { configurable: true, value: UploadRequest });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'XMLHttpRequest', original);
+    else Reflect.deleteProperty(globalThis, 'XMLHttpRequest');
+  });
+
+  const client = new HttpAuraApiClient(API, NEON);
+  client.setAccessToken(OLD_JWT);
+  const phases: string[] = [];
+  const upload = () => client.uploadSource('ws-1', new File(['pdf'], 'notes.pdf'), 'notes', {
+    onUploadPhase: (phase) => phases.push(phase),
+  });
+  const pending = upload().then((source) => {
+    phases.push('accepted');
+    return source;
+  });
+  assert.deepEqual(phases, ['uploading']);
+  request.upload.onload();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(phases, ['uploading', 'processing']);
+  request.onload();
+  assert.equal((await pending).id, 'source-1');
+
+  const rejected = upload();
+  request.upload.onload();
+  request.status = 429;
+  request.responseText = '{"error":{"code":"RATE_LIMITED","message":"Try later"}}';
+  request.onload();
+  await assert.rejects(rejected, { status: 429, message: 'Try later', retryAfterSeconds: 15 });
+});

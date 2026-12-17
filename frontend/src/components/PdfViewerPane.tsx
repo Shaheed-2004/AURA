@@ -15,6 +15,7 @@ import {
 import type { AuraApiClient } from '../api/client';
 import type { ActiveCitationTarget, SourceDocument } from '../types/contracts';
 import { findMatchingTextSpanIndices } from '../utils/validation';
+import { stepPdfZoom } from '../utils/pdfZoom';
 import {
   getCachedFirstPageSnapshotSync,
   getCachedPageBitmap,
@@ -1167,11 +1168,11 @@ export const PdfViewerPane = memo(function PdfViewerPane({
   }, [pdfDoc, onPageChange, applyLiveZoom]);
 
   const handleZoomOut = useCallback(() => {
-    applyLiveZoom(liveZoomRef.current - 0.25, true);
+    applyLiveZoom(stepPdfZoom(liveZoomRef.current, -1), true);
   }, [applyLiveZoom]);
 
   const handleZoomIn = useCallback(() => {
-    applyLiveZoom(liveZoomRef.current + 0.25, true);
+    applyLiveZoom(stepPdfZoom(liveZoomRef.current, 1), true);
   }, [applyLiveZoom]);
 
   const handleResetFit = useCallback(() => {

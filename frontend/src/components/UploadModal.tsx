@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, FileUp, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import type { DocType } from '../types/contracts';
-import type { UploadSourceOptions } from '../api/client';
+import type { UploadPhase, UploadSourceOptions } from '../api/client';
 import {
   UPLOAD_LIMITS,
   formatBytes,
@@ -54,7 +54,8 @@ export function UploadModal({
   const selectionSeqRef = useRef(0);
   const compressionAttempt = useRef(0);
   const [error, setError] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const [uploadPhase, setUploadPhase] = useState<UploadPhase | null>(null);
+  const uploading = uploadPhase !== null;
   const [showSimOptions, setShowSimOptions] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -186,16 +187,16 @@ export function UploadModal({
       return;
     }
 
-    setUploading(true);
+    setUploadPhase('uploading');
     setError(null);
     try {
-      await onUpload(selectedFile, docType);
+      await onUpload(selectedFile, docType, { onUploadPhase: setUploadPhase });
       setSelectedFile(null);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed.');
     } finally {
-      setUploading(false);
+      setUploadPhase(null);
     }
   };
 
@@ -228,7 +229,7 @@ export function UploadModal({
       { type: 'application/pdf' },
     );
 
-    setUploading(true);
+    setUploadPhase('uploading');
     try {
       await onUpload(file, scenario === 'pyq' ? 'pyq' : 'notes', {
         simulateFailure: scenario === 'retryable-fail',
@@ -238,7 +239,7 @@ export function UploadModal({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Upload failed.');
     } finally {
-      setUploading(false);
+      setUploadPhase(null);
     }
   };
 
@@ -562,7 +563,11 @@ export function UploadModal({
                 disabled={!selectedFile || readingFile || uploading}
                 className="px-4 py-2 text-xs font-semibold text-white dark:text-[#111215] bg-[#141518] dark:bg-[#E2A44D] hover:bg-[#27272A] dark:hover:bg-[#EBB364] transition-colors disabled:opacity-40"
               >
-                {uploading ? 'Uploading…' : 'Upload & Enter Studio'}
+                <span aria-live="polite">
+                  {uploadPhase === 'processing'
+                    ? 'PDF uploaded. Processing…'
+                    : uploading ? 'Uploading…' : 'Upload & Enter Studio'}
+                </span>
               </Squircle>
             </div>
           </div>

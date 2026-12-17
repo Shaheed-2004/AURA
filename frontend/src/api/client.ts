@@ -42,7 +42,10 @@ export class ApiClientError extends Error {
   }
 }
 
+export type UploadPhase = 'uploading' | 'processing';
+
 export interface UploadSourceOptions {
+  onUploadPhase?: (phase: UploadPhase) => void;
   /** Optional offline demo simulation hint (ignored by live HTTP backend). */
   simulateOcrPages?: number;
   simulateFailure?: boolean;
@@ -149,7 +152,32 @@ export function extractJwtSub(token: string): string | null {
 
 type FetchApiInit = RequestInit & {
   bodyFactory?: () => BodyInit;
+  onUploadPhase?: UploadSourceOptions['onUploadPhase'];
 };
+
+// Fetch only exposes response completion. XHR also reports when the request body is sent.
+function sendUpload(url: string, headers: Headers, body: FormData, onPhase: (phase: UploadPhase) => void) {
+  return new Promise<Response>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.upload.onload = () => onPhase('processing');
+    xhr.open('POST', url);
+    headers.forEach((value, name) => xhr.setRequestHeader(name, value));
+    xhr.onerror = () => reject(new TypeError('PDF upload failed. Check your connection and try again.'));
+    xhr.onabort = () => reject(new DOMException('Upload cancelled.', 'AbortError'));
+    xhr.onload = () => {
+      const responseHeaders = new Headers();
+      const retryAfter = xhr.getResponseHeader('Retry-After');
+      if (retryAfter) responseHeaders.set('Retry-After', retryAfter);
+      resolve(new Response(xhr.responseText || null, {
+        status: xhr.status,
+        statusText: xhr.statusText,
+        headers: responseHeaders,
+      }));
+    };
+    onPhase('uploading');
+    xhr.send(body);
+  });
+}
 
 /**
  * Production HTTP client implementing CONTRACTS.md REST & SSE paths.
@@ -176,19 +204,20 @@ export class HttpAuraApiClient implements AuraApiClient {
   }
 
   private async fetchApi(path: string, init: FetchApiInit = {}): Promise<Response> {
-    const { bodyFactory, ...baseInit } = init;
+    const { bodyFactory, onUploadPhase, ...baseInit } = init;
     const token = this.accessToken;
     const generation = this.authGeneration;
-    const buildRequestInit = (bearer: string | null): RequestInit => {
+    const send = (bearer: string | null) => {
       const headers = new Headers(baseInit.headers);
       if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
-      return {
-        ...baseInit,
-        headers,
-        ...(bodyFactory ? { body: bodyFactory() } : {}),
-      };
+      const body = bodyFactory ? bodyFactory() : baseInit.body;
+      const url = this.baseUrl + path;
+      if (onUploadPhase && body instanceof FormData) {
+        return sendUpload(url, headers, body, onUploadPhase);
+      }
+      return fetch(url, { ...baseInit, headers, body });
     };
-    const response = await fetch(`${this.baseUrl}${path}`, buildRequestInit(token));
+    const response = await send(token);
     if (response.status !== 401 || !token || !this.neonUrl || generation !== this.authGeneration) {
       return response;
     }
@@ -214,7 +243,7 @@ export class HttpAuraApiClient implements AuraApiClient {
     if (generation !== this.authGeneration) return response;
 
     void response.body?.cancel().catch(() => {});
-    return fetch(`${this.baseUrl}${path}`, buildRequestInit(renewed));
+    return send(renewed);
   }
 
   private async requestJson<T>(path: string, init: FetchApiInit = {}): Promise<T> {
@@ -475,9 +504,11 @@ export class HttpAuraApiClient implements AuraApiClient {
     workspaceId: string,
     file: File,
     docType: DocType,
+    options?: UploadSourceOptions,
   ): Promise<SourceDocument> {
     return this.requestJson(`/workspaces/${workspaceId}/sources`, {
       method: 'POST',
+      onUploadPhase: options?.onUploadPhase,
       bodyFactory: () => {
         const formData = new FormData();
         formData.append('file', file);

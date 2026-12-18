@@ -304,12 +304,17 @@ async def test_over_40_ocr_pages_fails_cleanly_with_zero_ocr_calls() -> None:
     assert chunks == []
 
 
-def _body_scan(header: bool, *, native_y: int = 45, caption: str = "") -> bytes:
+def _body_scan(header: bool, *, native_y: int = 45, caption: str = "", tiles: int = 1, overlap: bool = False) -> bytes:
     with pymupdf.open() as scan, pymupdf.open() as pdf:
         body = scan.new_page(width=500, height=600)
         body.insert_text((20, 100), "FIFO page replacement evicts the oldest loaded page.", fontsize=16)
         page = pdf.new_page(width=600, height=800)
-        page.insert_image((50, 100, 550, 700), pixmap=body.get_pixmap(matrix=pymupdf.Matrix(2, 2)))
+        height = 600 / tiles
+        for i in range(tiles):
+            y = i * height
+            tile = body.get_pixmap(matrix=pymupdf.Matrix(2, 2), clip=(0, y, 500, y + height))
+            top = 100 if overlap else 100 + y
+            page.insert_image((50, top, 550, top + height), pixmap=tile)
         if header:
             page.insert_text((40, native_y), "Department of Computer Science and Engineering - Lecture notes")
         if caption:
@@ -332,6 +337,16 @@ async def test_image_with_native_margin_or_body(offline_settings, native_y, capt
     assert result.ocr_pages == engine.calls == expected_calls
 
 
+@pytest.mark.parametrize("overlap,expected_calls", [(False, 1), (True, 0)])
+async def test_tiled_scans_count_visible_area_once(offline_settings, overlap, expected_calls):
+    engine = _TrackingFakeOcrEngine()
+    result = await extract_pdf_pages(
+        _body_scan(True, tiles=6, overlap=overlap), settings=offline_settings,
+        ocr_engine=engine, ocr_semaphore=asyncio.Semaphore(1),
+    )
+    assert result.ocr_pages == engine.calls == expected_calls
+
+
 async def test_scanned_body_answers_with_and_without_native_header() -> None:
     from tests.test_phase3_sse_qa import _frames, _payload
 
@@ -342,11 +357,13 @@ async def test_scanned_body_answers_with_and_without_native_header() -> None:
         transport=ASGITransport(app=app), base_url="http://testserver", headers=headers,
     ) as client:
         ws = (await client.post("/api/workspaces", json={"name": "Scans"})).json()["id"]
-        for header, caption in [(False, ""), (True, ""), (True, "Fig. 1")]:
-            pdf = _body_scan(header, caption=caption)
+        for header, caption, tiles in [
+            (False, "", 1), (True, "", 1), (True, "Fig. 1", 1), (True, "", 6),
+        ]:
+            pdf = _body_scan(header, caption=caption, tiles=tiles)
             upload = await client.post(
                 f"/api/workspaces/{ws}/sources",
-                files={"file": (f"scan-{header}-{bool(caption)}.pdf", pdf, "application/pdf")},
+                files={"file": (f"scan-{header}-{bool(caption)}-{tiles}.pdf", pdf, "application/pdf")},
                 data={"doc_type": "notes"},
             )
             source = upload.json()["id"]

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -13,7 +14,7 @@ from app.retrieval.rrf import FusedChunk
 from app.retrieval.service import HybridRetrievalService
 from app.services.citations import chunk_citation
 
-ALGORITHM_VERSION = "hybrid-rrf-audit-v3"
+ALGORITHM_VERSION = "hybrid-rrf-audit-v5"
 MAX_TOPICS = 40
 COMPARISON_TYPES = {DocType.NOTES, DocType.PYQ}
 
@@ -23,7 +24,8 @@ _MODULE = re.compile(
     re.IGNORECASE,
 )
 _BULLET = re.compile(r"^(?:[-–—•●▪*]\s*|\(?\d+(?:\.\d+)+(?:[.)])?\s+|\(?\d+[.)]\s+)")
-_CLAUSE = re.compile(r"[,;](?![^()]*\))")
+# The comma inside "first-in, first-out" is not a syllabus topic separator.
+_CLAUSE = re.compile(r"(?:;|,(?!\s*first[-‐‑–\s]+out\b))(?![^()]*\))", re.IGNORECASE)
 _PAGE_NUMBER = re.compile(
     r"^\s*(?:page\s*)?\d+(?:\s*(?:of|/)\s*\d+)?\s*$",
     re.IGNORECASE,
@@ -141,53 +143,173 @@ def extract_topics(chunks: Sequence[ChunkRecord]) -> list[tuple[str | None, str]
     return list(topics.values())[:MAX_TOPICS]
 
 
+# Keep source offsets for excerpts and normalize only unambiguous expansions.
+_TERM = re.compile(
+    r"\b(?P<fifo>first[-‐‑–\s]+in,?[-‐‑–\s]+first[-‐‑–\s]+out)\b|"
+    r"\b(?P<lru>least[-‐‑–\s]+recently[-‐‑–\s]+used)\b|" + _WORD.pattern,
+    re.IGNORECASE,
+)
+
+
 def _terms(text: str) -> set[str]:
-    return {word for word in _WORD.findall(text.casefold()) if len(word) > 1} - _STOPWORDS
+    words = {m.lastgroup or m[0].casefold() for m in _TERM.finditer(text) if len(m[0]) > 1}
+    return words - _STOPWORDS
 
 
 # Strip exam numbering separately so subparts like "(iii)" add no topic context.
 _EXAM_PREFIX = re.compile(
-    r"^(?:q(?:uestion)?(?=\d|\W|$)\s*\d*\s*[.):\-]*\s*)?"
-    r"(?:\(?\s*(?:[a-z]|[ivxlcdm]{2,6}|\d+)\s*[.)]\s*)*",
+    r"^(?:q(?:uestion)?(?=\d|\W|$)\.?\s*\d*\s*[.):\-]*\s*)?"
+    r"(?:\(?\s*(?:[a-z]|[ivxlcdm]{2,6}|\d+)\s*[.)]\s*|\d+\s+(?=\())*",
     re.IGNORECASE,
 )
 # Match commands at a clause boundary. A verb in prose ("examples explain ...")
 # or a conditional clause (", when memory fills ...") is not an exam instruction.
 _PROMPT = re.compile(
-    r"^(?:what|why|how|when|which)\b|"
-    r"(?:^|,\s*|^(?:with|using)\s+[^,]*?\b(?:examples?|diagrams?|figures?)\s+)"
+    r"\A(?:what|why|how|when|which|consider|assume|suppose)\b|"
+    r"(?:^|[,:;–—]\s*|^(?:with|using)\s+[^,]*?\b(?:examples?|diagrams?|figures?)\s+)"
     r"(?:(?:briefly|clearly|critically)\s+)?"
     r"(?:explain|define|describe|discuss|compare|differentiate|illustrate|state|list|"
-    r"write|give|show|prove|calculate|find|evaluate|justify)\b",
-    re.IGNORECASE,
+    r"write(?!\s+(?:operations?|requests?|accesses|cycles?|buffers?)\b)|"
+    r"give|show|prove|calculate|find|evaluate|justify)\b",
+    re.IGNORECASE | re.MULTILINE,
 )
 
+_REFERENCE = re.compile(
+    r"(?:^|[:;–—]\s*)(?:see|refer\s+to|consult|read\s+(?:chapter|section|page))\b",
+    re.IGNORECASE,
+)
+_ANSWER = re.compile(r"^(?:ans(?:wer)?|solution)\b[.:\-]?", re.IGNORECASE)
+# A policy expansion can also be the object of the eviction rule. In
+# "LRU evicts the least recently used page" normalization leaves just one verb.
+_EVICTION_RULE = re.compile(
+    r"\b(?:evicts?|removes?|replaces?)\s+(?:the\s+)?least[-‐‑–\s]+recently[-‐‑–\s]+used\b",
+    re.IGNORECASE,
+)
+_NO_COVERAGE = re.compile(
+    r"\b(?:not|never)\s+(?:discussed|covered|explained|taught|included)\b", re.IGNORECASE,
+)
+_HEADING_TERMS = {
+    "algorithm", "algorithms", "example", "examples", "definition", "applications",
+    "advantages", "disadvantages", "types", "properties", "notes", "summary",
+}
 
-def _passage_evidence(text: str, terms: set[str]) -> tuple[float, str]:
-    """Require context in the matching statement, not elsewhere in the chunk."""
-    best = (0.0, "mention")
-    for line in re.split(r"\n+|(?<=[.!?])\s+", text):
-        line = _EXAM_PREFIX.sub("", _BULLET.sub("", line.strip()))
+
+def _heading(line: str) -> bool:
+    if _MODULE.match(line) or line.isupper() or line.endswith(":"):
+        return True
+    words = _WORD.findall(line)
+    return bool(words) and not line.endswith((".", "?", "!")) and all(
+        word[0].isupper() or word in {"and", "or", "of", "in", "the", "for", "to", "with"}
+        for word in words
+    )
+
+
+def _without_numbering(line: str) -> str:
+    return _EXAM_PREFIX.sub("", _BULLET.sub("", line))
+
+
+def _continues(previous: str, line: str, terms: set[str]) -> bool:
+    """Keep independent answers, numbered items and references out of a wrapped prompt."""
+    if not line or previous.endswith((".", "!", "?")) or _without_numbering(line) != line:
+        return False
+    if _MODULE.match(line) or _ANSWER.match(line) or _REFERENCE.match(line):
+        return False
+    previous = _without_numbering(previous)
+    before = _terms(previous)
+    after = _terms(line)
+    prompt = _PROMPT.search(previous)
+    if terms <= after and not prompt and not previous.endswith(","):
+        return False
+    if before & terms and terms - before and terms <= (before | after):
+        # A line ending in an acronym can be the start of the topic itself.
+        return True
+    if terms and terms <= before:
+        # A repeated subject starts a fresh statement, including an unlabelled answer.
+        if terms <= after or len(after & terms) >= 2:
+            return False
+        if _PROMPT.search(line):
+            return True
+    if prompt or previous.endswith(","):
+        return True
+    if previous.endswith(":") or _REFERENCE.match(previous):
+        return False
+    return line[0].islower() and (before == terms or not _heading(previous))
+
+
+def _statements(text: str, terms: set[str]) -> Iterator[str]:
+    pending = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if pending:
+            if _continues(pending, line, terms):
+                # Preserve line starts for instructions following the topic.
+                line = pending + "\n" + line
+            else:
+                yield pending
+        # Do not split the exam prefix in "Q. 1 (a) Explain ...".
+        prefix_len = len(line) - len(_without_numbering(line))
+        parts = re.split(r"(?<=[.!?])\s+", line[prefix_len:])
+        parts[0] = line[:prefix_len] + parts[0]
+        yield from parts[:-1]
+        pending = parts[-1]
+    if pending:
+        yield pending
+
+
+@dataclass(frozen=True)
+class _Evidence:
+    overlap: float = 0.0
+    kind: str = "mention"
+    excerpt: str = ""
+
+    @property
+    def priority(self) -> tuple[bool, float, bool]:
+        return self.kind == "explanation", self.overlap, self.kind == "question"
+
+
+def _supporting_excerpt(statement: str, matches: set[str]) -> str:
+    text = " ".join(statement.split())
+    if len(text) <= 320:
+        return text
+    # Place the window around the first occurrence of the last missing topic term.
+    remaining = matches.copy()
+    for word in _TERM.finditer(text):
+        remaining.discard(word.lastgroup or word[0].casefold())
+        if not remaining:
+            start = max(0, min(word.end() - 160, len(text) - 320))
+            return text[start:start + 320].strip()
+    return text[:320].rstrip()
+
+
+def _passage_evidence(text: str, terms: set[str]) -> _Evidence:
+    best = _Evidence()
+    for statement in _statements(text, terms):
+        line = _without_numbering(statement)
         words = _terms(line)
         matches = terms & words
         if not matches:
             continue
-        overlap = len(matches) / len(terms)
+        context = words - terms
         if "?" in line or _PROMPT.search(line):
             kind = "question"
-        elif _MODULE.match(line.strip()) or line.isupper() or line.rstrip().endswith(":"):
+        elif (
+            _REFERENCE.search(line) or _NO_COVERAGE.search(line)
+            or context <= _HEADING_TERMS or _heading(line)
+        ):
             kind = "mention"
-        elif len(words - terms) >= 2 and len(matches) * 2 >= len(terms):
+        elif matches == terms and (len(context) >= 2 or _EVICTION_RULE.search(line)):
+            # Shared terms such as "page replacement" cannot establish FIFO from LRU.
             kind = "explanation"
         else:
             kind = "mention"
-        if (kind == "explanation", overlap) > (best[1] == "explanation", best[0]):
-            best = (overlap, kind)
+        candidate = _Evidence(len(matches) / len(terms), kind, _supporting_excerpt(statement, matches))
+        if candidate.priority > best.priority:
+            best = candidate
     return best
 
 
 def _topic_citation(
-    chunk: FusedChunk, doc_type: DocType, best: dict[str, Any] | None, kind: str,
+    chunk: FusedChunk, doc_type: DocType, best: dict[str, Any] | None, match: _Evidence,
 ) -> dict[str, Any]:
     citation = chunk_citation(chunk)
     if best is not None:
@@ -200,10 +322,13 @@ def _topic_citation(
             citation["extraction_method"] = method.value
         elif isinstance(method, str) and method:
             citation["extraction_method"] = method
-        excerpt = " ".join(str(best.get("text", "")).split())[:320].rstrip()
-        if excerpt:
-            citation["excerpt"] = excerpt
-    return {**citation, "doc_type": doc_type.value, "evidence_kind": kind}
+    text = str(best.get("text", "")) if best is not None else chunk.text
+    excerpt = " ".join(text.split())
+    if len(excerpt) > 320 and match.excerpt:
+        excerpt = match.excerpt
+    if excerpt:
+        citation["excerpt"] = excerpt[:320].rstrip()
+    return {**citation, "doc_type": doc_type.value, "evidence_kind": match.kind}
 
 
 def _topic_result(
@@ -216,13 +341,14 @@ def _topic_result(
     for chunk in chunks:
         segments = chunk.page_segments_json
         if len(segments) > 1:
-            (overlap, kind), segment = max(
+            match, segment = max(
                 ((_passage_evidence(str(seg.get("text", "")), terms), seg) for seg in segments),
-                key=lambda item: (item[0][1] == "explanation", item[0][0]),
+                key=lambda item: item[0].priority,
             )
         else:
-            overlap, kind = _passage_evidence(chunk.text, terms)
+            match = _passage_evidence(chunk.text, terms)
             segment = None
+        overlap = match.overlap
         rank_score = min(1.0, chunk.rrf_score / max_rrf)
         # The strongest matching chunk sets coverage. Rank alone cannot imply coverage.
         score = 0.35 * rank_score + 0.65 * overlap if overlap else 0.2 * rank_score
@@ -230,16 +356,16 @@ def _topic_result(
         # Keep semantic-only evidence provisional until evaluated.
         if terms and chunk.dense_rank is not None and (chunk.dense_similarity or 0) >= 0.8:
             score = max(score, 0.4)
-        if kind != "explanation":
+        if match.kind != "explanation":
             score = min(score, 0.4)
-        evidence.append((round(score, 6), chunk, segment if overlap else None, kind))
+        evidence.append((round(score, 6), chunk, segment if overlap else None, match))
 
     evidence.sort(key=lambda item: item[0], reverse=True)
     score = evidence[0][0] if evidence else 0.0
     status = "covered" if score >= 0.55 else "weak" if score >= 0.25 else "missing"
     citations = [
-        _topic_citation(chunk, doc_types[chunk.source_id], segment, kind)
-        for candidate_score, chunk, segment, kind in evidence[:2] if candidate_score >= 0.25
+        _topic_citation(chunk, doc_types[chunk.source_id], segment, match)
+        for candidate_score, chunk, segment, match in evidence[:2] if candidate_score >= 0.25
     ]
     return {
         "module": module, "topic": topic, "status": status,

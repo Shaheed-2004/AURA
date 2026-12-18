@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from functools import partial
 
 import pymupdf
+from PIL import Image
 
 from app.core.config import Settings
 from app.db.models import ExtractionMethod
@@ -106,11 +107,22 @@ def _has_scanned_body(page: pymupdf.Page, text_page: pymupdf.TextPage) -> bool:
         if label_chars > 16 or (label_line is not None and line != label_line):
             return False
         label_line = line
-    # Ignore logos and small illustrations. Image metadata avoids decoding the scan here.
-    return any(
-        (pymupdf.Rect(image["bbox"]) & body).get_area() >= body.get_area() * 0.25
-        for image in page.get_image_info()
-    )
+    # Tile scans can span many image objects. Estimate their union on a fixed
+    # grid so overlapping objects count once without decoding the images.
+    images = page.get_image_info()
+    if not images or body.is_empty:
+        return False
+    size = 256
+    grid = body.torect(pymupdf.Rect(0, 0, size, size))
+    with Image.new("1", (size, size)) as mask:
+        for image in images:
+            rect = pymupdf.Rect(image["bbox"]) & body
+            if rect.is_empty:
+                continue
+            if rect.get_area() >= body.get_area() * 0.25:
+                return True
+            mask.paste(255, tuple(round(v) for v in rect * grid))
+        return mask.histogram()[0] <= size * size * 0.75
 
 
 def _extract_embedded_pass(

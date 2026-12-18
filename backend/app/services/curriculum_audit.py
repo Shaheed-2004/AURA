@@ -145,8 +145,13 @@ def _terms(text: str) -> set[str]:
     return {word for word in _WORD.findall(text.casefold()) if len(word) > 1} - _STOPWORDS
 
 
+# Strip exam numbering separately so subparts like "(iii)" add no topic context.
+_EXAM_PREFIX = re.compile(
+    r"^(?:q(?:uestion)?(?=\d|\W|$)\s*\d*\s*[.):\-]*\s*)?"
+    r"(?:\(?\s*(?:[a-z]|[ivxlcdm]{2,6}|\d+)\s*[.)]\s*)*",
+    re.IGNORECASE,
+)
 _PROMPT = re.compile(
-    r"^(?:q(?:uestion)?\s*\d*\s*[.):\-]*\s*)?"
     r"(?:explain|define|describe|discuss|compare|differentiate|illustrate|state|list|"
     r"write|give|show|prove|calculate|find|evaluate|justify|what|why|how|when|which)\b",
     re.IGNORECASE,
@@ -157,12 +162,13 @@ def _passage_evidence(text: str, terms: set[str]) -> tuple[float, str]:
     """Require context in the matching statement, not elsewhere in the chunk."""
     best = (0.0, "mention")
     for line in re.split(r"\n+|(?<=[.!?])\s+", text):
+        line = _EXAM_PREFIX.sub("", _BULLET.sub("", line.strip()))
         words = _terms(line)
         matches = terms & words
         if not matches:
             continue
         overlap = len(matches) / len(terms)
-        if "?" in line or _PROMPT.match(_BULLET.sub("", line.strip())):
+        if "?" in line or _PROMPT.match(line):
             kind = "question"
         elif _MODULE.match(line.strip()) or line.isupper() or line.rstrip().endswith(":"):
             kind = "mention"

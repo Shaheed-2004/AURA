@@ -541,6 +541,12 @@ def test_paraphrase_requires_absolute_semantic_evidence(similarity, status):
 
 @pytest.mark.parametrize("kind,text,status", [
     (DocType.PYQ, "Explain FIFO page replacement", "weak"),
+    (DocType.PYQ, "Explain FIFO page replacement with a suitable example", "weak"),
+    (DocType.PYQ, "(a) Explain FIFO page replacement with a suitable example", "weak"),
+    (DocType.PYQ, "(i) Explain FIFO page replacement with a suitable example", "weak"),
+    (DocType.PYQ, "Q2(b) (iii) Explain FIFO page replacement with a suitable example", "weak"),
+    (DocType.PYQ, "1. a) Explain FIFO page replacement with a suitable example", "weak"),
+    (DocType.NOTES, "(a) FIFO page replacement evicts the oldest loaded page.", "covered"),
     (DocType.NOTES, "FIFO page replacement", "weak"),
     (DocType.NOTES, "Chapter 2: FIFO page replacement and memory management", "weak"),
     (DocType.PYQ, "Explain FIFO page replacement.\nDefine a semaphore.", "weak"),
@@ -561,3 +567,6 @@ def test_coverage_requires_explanation(kind, text, status):
     assert result["status"] == status
     assert (result["coverage_score"] >= 0.55) == (status == "covered")
     assert result["citations"][0]["doc_type"] == kind.value
+    if kind == DocType.PYQ:
+        assert result["citations"][0]["evidence_kind"] == "question"
+        assert result["coverage_score"] == 0.4

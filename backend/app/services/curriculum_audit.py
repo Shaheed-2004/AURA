@@ -14,7 +14,7 @@ from app.retrieval.rrf import FusedChunk
 from app.retrieval.service import HybridRetrievalService
 from app.services.citations import chunk_citation
 
-ALGORITHM_VERSION = "hybrid-rrf-audit-v4"
+ALGORITHM_VERSION = "hybrid-rrf-audit-v5"
 MAX_TOPICS = 40
 COMPARISON_TYPES = {DocType.NOTES, DocType.PYQ}
 
@@ -24,7 +24,8 @@ _MODULE = re.compile(
     re.IGNORECASE,
 )
 _BULLET = re.compile(r"^(?:[-–—•●▪*]\s*|\(?\d+(?:\.\d+)+(?:[.)])?\s+|\(?\d+[.)]\s+)")
-_CLAUSE = re.compile(r"[,;](?![^()]*\))")
+# The comma inside "first-in, first-out" is not a syllabus topic separator.
+_CLAUSE = re.compile(r"(?:;|,(?!\s*first[-‐‑–\s]+out\b))(?![^()]*\))", re.IGNORECASE)
 _PAGE_NUMBER = re.compile(
     r"^\s*(?:page\s*)?\d+(?:\s*(?:of|/)\s*\d+)?\s*$",
     re.IGNORECASE,
@@ -142,27 +143,55 @@ def extract_topics(chunks: Sequence[ChunkRecord]) -> list[tuple[str | None, str]
     return list(topics.values())[:MAX_TOPICS]
 
 
+# Keep source offsets for excerpts and normalize only unambiguous expansions.
+_TERM = re.compile(
+    r"\b(?P<fifo>first[-‐‑–\s]+in,?[-‐‑–\s]+first[-‐‑–\s]+out)\b|"
+    r"\b(?P<lru>least[-‐‑–\s]+recently[-‐‑–\s]+used)\b|" + _WORD.pattern,
+    re.IGNORECASE,
+)
+
+
 def _terms(text: str) -> set[str]:
-    return {word for word in _WORD.findall(text.casefold()) if len(word) > 1} - _STOPWORDS
+    words = {m.lastgroup or m[0].casefold() for m in _TERM.finditer(text) if len(m[0]) > 1}
+    return words - _STOPWORDS
 
 
 # Strip exam numbering separately so subparts like "(iii)" add no topic context.
 _EXAM_PREFIX = re.compile(
-    r"^(?:q(?:uestion)?(?=\d|\W|$)\s*\d*\s*[.):\-]*\s*)?"
-    r"(?:\(?\s*(?:[a-z]|[ivxlcdm]{2,6}|\d+)\s*[.)]\s*)*",
+    r"^(?:q(?:uestion)?(?=\d|\W|$)\.?\s*\d*\s*[.):\-]*\s*)?"
+    r"(?:\(?\s*(?:[a-z]|[ivxlcdm]{2,6}|\d+)\s*[.)]\s*|\d+\s+(?=\())*",
     re.IGNORECASE,
 )
 # Match commands at a clause boundary. A verb in prose ("examples explain ...")
 # or a conditional clause (", when memory fills ...") is not an exam instruction.
 _PROMPT = re.compile(
-    r"^(?:what|why|how|when|which)\b|"
-    r"(?:^|,\s*|^(?:with|using)\s+[^,]*?\b(?:examples?|diagrams?|figures?)\s+)"
+    r"\A(?:what|why|how|when|which|consider|assume|suppose)\b|"
+    r"(?:^|[,:;–—]\s*|^(?:with|using)\s+[^,]*?\b(?:examples?|diagrams?|figures?)\s+)"
     r"(?:(?:briefly|clearly|critically)\s+)?"
     r"(?:explain|define|describe|discuss|compare|differentiate|illustrate|state|list|"
     r"write(?!\s+(?:operations?|requests?|accesses|cycles?|buffers?)\b)|"
     r"give|show|prove|calculate|find|evaluate|justify)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+_REFERENCE = re.compile(
+    r"(?:^|[:;–—]\s*)(?:see|refer\s+to|consult|read\s+(?:chapter|section|page))\b",
     re.IGNORECASE,
 )
+_ANSWER = re.compile(r"^(?:ans(?:wer)?|solution)\b[.:\-]?", re.IGNORECASE)
+# A policy expansion can also be the object of the eviction rule. In
+# "LRU evicts the least recently used page" normalization leaves just one verb.
+_EVICTION_RULE = re.compile(
+    r"\b(?:evicts?|removes?|replaces?)\s+(?:the\s+)?least[-‐‑–\s]+recently[-‐‑–\s]+used\b",
+    re.IGNORECASE,
+)
+_NO_COVERAGE = re.compile(
+    r"\b(?:not|never)\s+(?:discussed|covered|explained|taught|included)\b", re.IGNORECASE,
+)
+_HEADING_TERMS = {
+    "algorithm", "algorithms", "example", "examples", "definition", "applications",
+    "advantages", "disadvantages", "types", "properties", "notes", "summary",
+}
 
 
 def _heading(line: str) -> bool:
@@ -179,26 +208,48 @@ def _without_numbering(line: str) -> str:
     return _EXAM_PREFIX.sub("", _BULLET.sub("", line))
 
 
-def _statements(text: str) -> Iterator[str]:
-    """Rejoin PDF line wraps without folding headings or list items into prose."""
+def _continues(previous: str, line: str, terms: set[str]) -> bool:
+    """Keep independent answers, numbered items and references out of a wrapped prompt."""
+    if not line or previous.endswith((".", "!", "?")) or _without_numbering(line) != line:
+        return False
+    if _MODULE.match(line) or _ANSWER.match(line) or _REFERENCE.match(line):
+        return False
+    previous = _without_numbering(previous)
+    before = _terms(previous)
+    after = _terms(line)
+    prompt = _PROMPT.search(previous)
+    if terms <= after and not prompt and not previous.endswith(","):
+        return False
+    if before & terms and terms - before and terms <= (before | after):
+        # A line ending in an acronym can be the start of the topic itself.
+        return True
+    if terms and terms <= before:
+        # A repeated subject starts a fresh statement, including an unlabelled answer.
+        if terms <= after or len(after & terms) >= 2:
+            return False
+        if _PROMPT.search(line):
+            return True
+    if prompt or previous.endswith(","):
+        return True
+    if previous.endswith(":") or _REFERENCE.match(previous):
+        return False
+    return line[0].islower() and (before == terms or not _heading(previous))
+
+
+def _statements(text: str, terms: set[str]) -> Iterator[str]:
     pending = ""
     for raw in text.splitlines():
         line = raw.strip()
         if pending:
-            previous = _without_numbering(pending)
-            continuation = (
-                line and not pending.endswith((".", "!", "?", ":"))
-                and _without_numbering(line) == line and not _MODULE.match(line)
-                and (
-                    _PROMPT.search(previous) or pending.endswith(",")
-                    or (line[0].islower() and not _heading(previous))
-                )
-            )
-            if continuation:
-                line = pending + " " + line
+            if _continues(pending, line, terms):
+                # Preserve line starts for instructions following the topic.
+                line = pending + "\n" + line
             else:
                 yield pending
-        parts = re.split(r"(?<=[.!?])\s+", line)
+        # Do not split the exam prefix in "Q. 1 (a) Explain ...".
+        prefix_len = len(line) - len(_without_numbering(line))
+        parts = re.split(r"(?<=[.!?])\s+", line[prefix_len:])
+        parts[0] = line[:prefix_len] + parts[0]
         yield from parts[:-1]
         pending = parts[-1]
     if pending:
@@ -222,8 +273,8 @@ def _supporting_excerpt(statement: str, matches: set[str]) -> str:
         return text
     # Place the window around the first occurrence of the last missing topic term.
     remaining = matches.copy()
-    for word in _WORD.finditer(text):
-        remaining.discard(word[0].casefold())
+    for word in _TERM.finditer(text):
+        remaining.discard(word.lastgroup or word[0].casefold())
         if not remaining:
             start = max(0, min(word.end() - 160, len(text) - 320))
             return text[start:start + 320].strip()
@@ -232,15 +283,21 @@ def _supporting_excerpt(statement: str, matches: set[str]) -> str:
 
 def _passage_evidence(text: str, terms: set[str]) -> _Evidence:
     best = _Evidence()
-    for statement in _statements(text):
+    for statement in _statements(text, terms):
         line = _without_numbering(statement)
         words = _terms(line)
         matches = terms & words
         if not matches:
             continue
+        context = words - terms
         if "?" in line or _PROMPT.search(line):
             kind = "question"
-        elif matches == terms and len(words - terms) >= 2 and not _heading(line):
+        elif (
+            _REFERENCE.search(line) or _NO_COVERAGE.search(line)
+            or context <= _HEADING_TERMS or _heading(line)
+        ):
+            kind = "mention"
+        elif matches == terms and (len(context) >= 2 or _EVICTION_RULE.search(line)):
             # Shared terms such as "page replacement" cannot establish FIFO from LRU.
             kind = "explanation"
         else:

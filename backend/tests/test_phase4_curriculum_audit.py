@@ -12,7 +12,13 @@ from app.core.errors import AppError
 from app.db.models import ChunkContentType, DocType, ExtractionMethod, SourceStatus
 from app.repositories.protocols import AUDIT_STALE_TIMEOUT_CODE, AUDIT_STALE_TIMEOUT_MESSAGE
 from app.retrieval.rrf import FusedChunk
-from app.services.curriculum_audit import ALGORITHM_VERSION, _topic_result, extract_topics
+from app.services.curriculum_audit import (
+    ALGORITHM_VERSION,
+    _passage_evidence,
+    _terms,
+    _topic_result,
+    extract_topics,
+)
 from app.services.demo_seed import DEMO_AUDIT_ID, DEMO_NOTES_SOURCE_ID, DEMO_SYLLABUS_SOURCE_ID
 from app.services.watchdog import run_startup_reconciliation, run_watchdog_once
 from tests import test_phase2_postgres_integration
@@ -363,6 +369,8 @@ async def test_extracts_and_bounds_topics_across_chunks(audit_workspace):
         ("Chapter 3: Scheduling", label)
         for label in ("First topic", "second topic", "Another topic", "fourth topic")
     ]
+    expanded = replace(seed, text="• First-in, first-out page replacement, Paging")
+    assert extract_topics([expanded]) == [(None, "First-in, first-out page replacement"), (None, "Paging")]
     unstructured = replace(seed, text="Formal language theory. Additional details.")
     assert extract_topics([unstructured]) == [(None, "Formal language theory")]
 
@@ -542,6 +550,18 @@ def test_paraphrase_requires_absolute_semantic_evidence(similarity, status):
 
 @pytest.mark.parametrize("kind,text,status", [
     (DocType.PYQ, "Explain FIFO page replacement", "weak"),
+    (DocType.PYQ, "Q. 1 (a) Explain FIFO page replacement with a suitable example.", "weak"),
+    (DocType.PYQ, "Explain the working of:\nFIFO page replacement with an example.", "weak"),
+    (DocType.PYQ, "FIFO page replacement\nexplain with a suitable example.", "weak"),
+    (DocType.PYQ, "Consider the following reference string and explain FIFO page replacement.", "weak"),
+    (DocType.PYQ, "Explain FIFO page replacement\nAnswer: FIFO page replacement evicts the oldest page first.", "covered"),
+    (DocType.PYQ, "Explain FIFO page replacement\nFIFO page replacement evicts the oldest page first.", "covered"),
+    (DocType.NOTES, "FIFO page replacement algorithm and examples", "weak"),
+    (DocType.NOTES, "FIFO page replacement: refer to chapter 5 for details.", "weak"),
+    (DocType.PYQ, "FIFO page replacement — explain with an example", "weak"),
+    (DocType.NOTES, "FIFO page replacement\nrefer to chapter 5 for details.", "weak"),
+    (DocType.NOTES, "FIFO page replacement\nlru page replacement evicts the least recently used page.", "weak"),
+    (DocType.NOTES, "FIFO Page Replacement\nevicts the oldest page first.", "covered"),
     (DocType.PYQ, "(a) Explain the working of\nFIFO page replacement with an example.", "weak"),
     (DocType.NOTES, "Under memory pressure, " * 18 + "FIFO page replacement evicts the oldest page.", "covered"),
     (DocType.PYQ, "Explain the working of\nFIFO page replacement with a suitable example.", "weak"),
@@ -589,8 +609,71 @@ def test_coverage_requires_explanation(kind, text, status):
     if status == "covered":
         citation = result["citations"][0]
         assert citation["evidence_kind"] == "explanation"
-        assert "FIFO page replacement" in citation["excerpt"]
+        assert "fifo page replacement" in citation["excerpt"].casefold()
         assert len(citation["excerpt"]) <= 320
-    if kind == DocType.PYQ:
+    elif kind == DocType.PYQ:
         assert result["citations"][0]["evidence_kind"] == "question"
         assert result["coverage_score"] == 0.4
+
+
+@pytest.mark.parametrize("topic,passage,expected", [
+    ("FIFO", "First-in, first-out page replacement evicts the oldest page.", "covered"),
+    ("FIFO", "First in first out page replacement evicts the oldest page.", "covered"),
+    ("LRU", "Least recently used page replacement tracks recent accesses.", "covered"),
+    ("LRU", "LRU page replacement evicts the least recently used page.", "covered"),
+    ("LRU", "LRU page replacement (least recently used)", "weak"),
+    ("FIFO", "FIFO page replacement was not discussed in this chapter.", "weak"),
+    ("FIFO", "First‑in, first‑out page replacement evicts the oldest page.", "covered"),
+    ("First-in, first-out", "FIFO page replacement evicts the oldest page.", "covered"),
+    ("FIFO", "Explain first-in, first-out page replacement with an example.", "weak"),
+    ("FIFO", "First-in, first-out page replacement", "weak"),
+    ("FIFO", "Least recently used page replacement evicts the least recent page.", "weak"),
+    ("LRU", "First-in, first-out page replacement evicts the oldest page.", "weak"),
+    ("FIFO", "First-in, last-out page replacement evicts the newest page.", "weak"),
+])
+def test_audit_acronym_equivalence_preserves_evidence(topic, passage, expected):
+    source_id = uuid4()
+    chunk = FusedChunk(
+        chunk_id=uuid4(), source_id=source_id, source_name="Notes.pdf",
+        workspace_id=uuid4(), owner_id="alice", text=passage,
+        section_heading=None, content_type=ChunkContentType.TEXT,
+        page_start=1, page_end=1, page_segments_json=[],
+        extraction_method=ExtractionMethod.EMBEDDED, dense_rank=1, lexical_rank=1,
+        rrf_score=2 / 61,
+    )
+    result = _topic_result(None, f"{topic} page replacement", [chunk], {source_id: DocType.NOTES}, 60)
+    assert result["status"] == expected
+    assert result["citations"][0]["excerpt"] == passage
+
+
+@pytest.mark.parametrize("sentence,kind", [
+    ("FIFO page replacement evicts the oldest page first.", "explanation"),
+    ("In FIFO page replacement, when memory fills the oldest page leaves.", "explanation"),
+    ("In FIFO page replacement, write operations do not change the insertion order", "explanation"),
+    ("First-in, first-out page replacement evicts the oldest page first.", "explanation"),
+    ("Explain the working of FIFO page replacement with a suitable example.", "question"),
+    ("With a suitable example, explain FIFO page replacement", "question"),
+])
+def test_pdf_word_wrap_preserves_evidence(sentence, kind):
+    terms = _terms("FIFO page replacement")
+    for index, char in enumerate(sentence):
+        if char == " ":
+            wrapped = sentence[:index] + "\n" + sentence[index + 1:]
+            assert _passage_evidence(wrapped, terms).kind == kind, wrapped
+
+
+async def test_audit_retrieves_expanded_fifo_and_preserves_citation(audit_workspace):
+    app, client, workspace, ids, _ = audit_workspace
+    passage = "First-in, first-out page replacement evicts the oldest page."
+    notes = await _add_source(
+        app.state.phase1_store, workspace, "Expanded.pdf", texts=[passage], vectors=[QUERY_VECTOR],
+    )
+    url = f"/api/workspaces/{workspace.id}/curriculum-audit"
+    accepted = await client.post(url, json=payload(ids["syllabus"], notes))
+    audit = (await client.get(f"{url}/{accepted.json()['audit_id']}")).json()
+    fifo = next(t for t in audit["topics"] if t["topic"] == "FIFO replacement")
+    assert fifo["status"] == "covered"
+    citation, = fifo["citations"]
+    assert citation["source_id"] == str(notes)
+    assert citation["excerpt"] == passage
+    assert citation["evidence_kind"] == "explanation"

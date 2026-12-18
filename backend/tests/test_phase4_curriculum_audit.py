@@ -411,7 +411,8 @@ async def test_extract_topics_preserves_last_topic_before_page_footer(audit_work
     assert extract_topics([fallback_p1, fallback_p2]) == [(None, "Formal language theory")]
 
 
-def test_multi_page_chunk_cites_supporting_page_segment():
+@pytest.mark.parametrize("prefix", ["", "Unrelated background material. " * 15])
+def test_multi_page_chunk_cites_supporting_page_segment(prefix):
     source_id = uuid4()
     chunk = FusedChunk(
         chunk_id=uuid4(),
@@ -419,7 +420,7 @@ def test_multi_page_chunk_cites_supporting_page_segment():
         source_name="Notes.pdf",
         workspace_id=uuid4(),
         owner_id="alice",
-        text="Introductory overview of processes.\n\nBanker algorithm prevents deadlock safely.",
+        text=f"Introductory overview of processes.\n\n{prefix}Banker algorithm prevents deadlock safely.",
         section_heading=None,
         content_type=ChunkContentType.TEXT,
         page_start=1,
@@ -432,7 +433,7 @@ def test_multi_page_chunk_cites_supporting_page_segment():
             },
             {
                 "page_number": 2,
-                "text": "Banker algorithm prevents deadlock safely.",
+                "text": prefix + "Banker algorithm prevents deadlock safely.",
                 "extraction_method": "ocr",
             },
         ],
@@ -541,6 +542,17 @@ def test_paraphrase_requires_absolute_semantic_evidence(similarity, status):
 
 @pytest.mark.parametrize("kind,text,status", [
     (DocType.PYQ, "Explain FIFO page replacement", "weak"),
+    (DocType.PYQ, "(a) Explain the working of\nFIFO page replacement with an example.", "weak"),
+    (DocType.NOTES, "Under memory pressure, " * 18 + "FIFO page replacement evicts the oldest page.", "covered"),
+    (DocType.PYQ, "Explain the working of\nFIFO page replacement with a suitable example.", "weak"),
+    (DocType.PYQ, "Explain FIFO page replacement.\nLRU page replacement evicts the least recently used page.", "weak"),
+    (DocType.NOTES, "LRU page replacement evicts the least recently used page.", "weak"),
+    (DocType.NOTES, "FIFO Page Replacement Algorithm and Examples", "weak"),
+    (DocType.NOTES, "FIFO Page Replacement Algorithm and Examples\nLRU page replacement uses access history.", "weak"),
+    (DocType.NOTES, "In FIFO page replacement, write operations do not change the insertion order", "covered"),
+    (DocType.NOTES, "FIFO page replacement\nevicts the oldest loaded page.", "covered"),
+    (DocType.PYQ, "With an example, write a note on FIFO page replacement.", "weak"),
+    (DocType.NOTES, "Define a semaphore. " * 20 + "FIFO page replacement evicts the oldest page.", "covered"),
     (DocType.PYQ, "With a suitable example, explain FIFO page replacement", "weak"),
     (DocType.PYQ, "(a) Using a diagram, describe FIFO page replacement.", "weak"),
     (DocType.PYQ, "With an example explain FIFO page replacement.", "weak"),
@@ -574,6 +586,11 @@ def test_coverage_requires_explanation(kind, text, status):
     assert result["status"] == status
     assert (result["coverage_score"] >= 0.55) == (status == "covered")
     assert result["citations"][0]["doc_type"] == kind.value
+    if status == "covered":
+        citation = result["citations"][0]
+        assert citation["evidence_kind"] == "explanation"
+        assert "FIFO page replacement" in citation["excerpt"]
+        assert len(citation["excerpt"]) <= 320
     if kind == DocType.PYQ:
         assert result["citations"][0]["evidence_kind"] == "question"
         assert result["coverage_score"] == 0.4

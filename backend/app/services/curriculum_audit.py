@@ -151,9 +151,14 @@ _EXAM_PREFIX = re.compile(
     r"(?:\(?\s*(?:[a-z]|[ivxlcdm]{2,6}|\d+)\s*[.)]\s*)*",
     re.IGNORECASE,
 )
+# Match commands at a clause boundary. A verb in prose ("examples explain ...")
+# or a conditional clause (", when memory fills ...") is not an exam instruction.
 _PROMPT = re.compile(
+    r"^(?:what|why|how|when|which)\b|"
+    r"(?:^|,\s*|^(?:with|using)\s+[^,]*?\b(?:examples?|diagrams?|figures?)\s+)"
+    r"(?:(?:briefly|clearly|critically)\s+)?"
     r"(?:explain|define|describe|discuss|compare|differentiate|illustrate|state|list|"
-    r"write|give|show|prove|calculate|find|evaluate|justify|what|why|how|when|which)\b",
+    r"write|give|show|prove|calculate|find|evaluate|justify)\b",
     re.IGNORECASE,
 )
 
@@ -168,7 +173,7 @@ def _passage_evidence(text: str, terms: set[str]) -> tuple[float, str]:
         if not matches:
             continue
         overlap = len(matches) / len(terms)
-        if "?" in line or _PROMPT.match(line):
+        if "?" in line or _PROMPT.search(line):
             kind = "question"
         elif _MODULE.match(line.strip()) or line.isupper() or line.rstrip().endswith(":"):
             kind = "mention"

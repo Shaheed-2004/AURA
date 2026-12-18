@@ -541,6 +541,13 @@ def test_paraphrase_requires_absolute_semantic_evidence(similarity, status):
 
 @pytest.mark.parametrize("kind,text,status", [
     (DocType.PYQ, "Explain FIFO page replacement", "weak"),
+    (DocType.PYQ, "With a suitable example, explain FIFO page replacement", "weak"),
+    (DocType.PYQ, "(a) Using a diagram, describe FIFO page replacement.", "weak"),
+    (DocType.PYQ, "With an example explain FIFO page replacement.", "weak"),
+    (DocType.PYQ, "Given three frames, briefly discuss FIFO page replacement.", "weak"),
+    (DocType.NOTES, "In FIFO page replacement, the oldest page is evicted first.", "covered"),
+    (DocType.NOTES, "These examples explain FIFO page replacement by tracing evictions.", "covered"),
+    (DocType.NOTES, "In FIFO page replacement, when memory fills the oldest page leaves.", "covered"),
     (DocType.PYQ, "Explain FIFO page replacement with a suitable example", "weak"),
     (DocType.PYQ, "(a) Explain FIFO page replacement with a suitable example", "weak"),
     (DocType.PYQ, "(i) Explain FIFO page replacement with a suitable example", "weak"),

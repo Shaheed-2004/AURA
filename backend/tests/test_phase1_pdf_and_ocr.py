@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import time
 from typing import Any
 from uuid import UUID
 
 import jwt
 import pymupdf
+import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import ASGITransport, AsyncClient
 from jwt.algorithms import RSAAlgorithm
@@ -15,7 +17,8 @@ from jwt.algorithms import RSAAlgorithm
 from app.core.auth import NeonAuthVerifier
 from app.core.config import Settings
 from app.db.models import ExtractionMethod, SourceStatus
-from app.documents.pdf_extractor import OCR_PAGE_LIMIT_RECOVERY_MESSAGE
+from app.documents.ocr import OcrEngine, TesseractOcrEngine
+from app.documents.pdf_extractor import OCR_PAGE_LIMIT_RECOVERY_MESSAGE, extract_pdf_pages
 from app.main import create_app
 
 
@@ -86,8 +89,8 @@ def _build_mixed_pdf(*, digital_pages: int, scanned_pages: int) -> bytes:
 
 
 def _make_test_app(
-    *, ocr_engine: _TrackingFakeOcrEngine | None = None
-) -> tuple[Any, dict[str, str], _TrackingFakeOcrEngine]:
+    *, ocr_engine: OcrEngine | None = None
+) -> tuple[Any, dict[str, str], Any]:
     rsa_priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     rsa_jwk = json.loads(RSAAlgorithm.to_jwk(rsa_priv.public_key()))
     rsa_jwk["kid"] = "rsa-key-1"
@@ -299,3 +302,55 @@ async def test_over_40_ocr_pages_fails_cleanly_with_zero_ocr_calls() -> None:
         UUID(ws_id), UUID(src_id), "user-pdf-tester"
     )
     assert chunks == []
+
+
+def _body_scan(header: bool, *, native_y: int = 45) -> bytes:
+    with pymupdf.open() as scan, pymupdf.open() as pdf:
+        body = scan.new_page(width=500, height=600)
+        body.insert_text((20, 100), "FIFO page replacement evicts the oldest loaded page.", fontsize=16)
+        page = pdf.new_page(width=600, height=800)
+        page.insert_image((50, 100, 550, 700), pixmap=body.get_pixmap(matrix=pymupdf.Matrix(2, 2)))
+        if header:
+            page.insert_text((40, native_y), "Department of Computer Science and Engineering - Lecture notes")
+        return pdf.tobytes()
+
+
+@pytest.mark.parametrize("native_y,expected_calls", [(45, 1), (765, 1), (400, 0)])
+async def test_image_with_native_margin_or_body(offline_settings, native_y, expected_calls):
+    engine = _TrackingFakeOcrEngine()
+    result = await extract_pdf_pages(
+        _body_scan(True, native_y=native_y), settings=offline_settings,
+        ocr_engine=engine, ocr_semaphore=asyncio.Semaphore(1),
+    )
+    assert result.ocr_pages == engine.calls == expected_calls
+
+
+async def test_scanned_body_answers_with_and_without_native_header() -> None:
+    from tests.test_phase3_sse_qa import _frames, _payload
+
+    if not shutil.which("tesseract"):
+        pytest.skip("Requires local Tesseract")
+    app, headers, _ = _make_test_app(ocr_engine=TesseractOcrEngine())
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver", headers=headers,
+    ) as client:
+        ws = (await client.post("/api/workspaces", json={"name": "Scans"})).json()["id"]
+        for header in (False, True):
+            upload = await client.post(
+                f"/api/workspaces/{ws}/sources",
+                files={"file": (f"scan-{header}.pdf", _body_scan(header), "application/pdf")},
+                data={"doc_type": "notes"},
+            )
+            source = upload.json()["id"]
+            events = _frames(await client.post(
+                f"/api/workspaces/{ws}/questions",
+                json={"question": "What does FIFO page replacement evict?",
+                      "selected_source_ids": [source]},
+            ))
+            answer = "".join(data["text"] for name, data in events if name == "token")
+            assert "oldest loaded page" in answer, (header, events)
+            citation, = _payload(events, "citations")["items"]
+            assert citation["source_id"] == source
+            assert citation["page_start"] == citation["page_end"] == 1
+            assert citation["extraction_method"] == "ocr"
+            assert "oldest loaded page" in citation["excerpt"]

@@ -44,7 +44,7 @@ async def audit_workspace():
     )
     pyq = await _add_source(
         store, workspace, "PYQ.pdf", doc_type=DocType.PYQ,
-        texts=["Define a scheduling quantum."], vectors=[QUERY_VECTOR],
+        texts=["Define a scheduling quantum. Explain FIFO replacement."], vectors=[QUERY_VECTOR],
     )
     pending = await _add_source(store, workspace, "Pending.pdf", status=SourceStatus.PENDING)
     pending_syllabus = await _add_source(
@@ -106,6 +106,9 @@ async def test_background_audit_persists_statuses_and_real_provenance(audit_work
     topics = {topic["topic"]: topic for topic in audit["topics"]}
     assert topics["Round Robin"]["status"] == "covered"
     assert topics["FIFO replacement"]["status"] == "covered"
+    assert [(c["doc_type"], c["evidence_kind"]) for c in topics["FIFO replacement"]["citations"]] == [
+        ("notes", "explanation"), ("pyq", "question"),
+    ]
     assert topics["Lottery scheduling policy proof"]["status"] == "weak"
     assert topics["Kubernetes autoscaling"]["status"] == "missing"
     assert topics["FIFO replacement"]["module"] == "Unit 2 - Memory and distributed systems"
@@ -130,6 +133,7 @@ async def test_background_audit_persists_statuses_and_real_provenance(audit_work
             chunk = chunks[citation["chunk_id"]]
             source = sources[chunk.source_id]
             methods.add(citation["extraction_method"])
+            assert citation.pop("evidence_kind") in {"question", "mention", "explanation"}
             assert citation == {
                 "chunk_id": str(chunk.id), "source_id": str(source.id), "source_name": source.filename,
                 "doc_type": source.doc_type.value, "page_start": chunk.page_start,
@@ -533,3 +537,27 @@ def test_paraphrase_requires_absolute_semantic_evidence(similarity, status):
     result = _topic_result(None, "Circular dependency deadlock", [chunk], {source_id: DocType.NOTES}, 60)
     assert result["status"] == status
     assert [c["page_start"] for c in result["citations"]] == ([3] if status == "weak" else [])
+
+
+@pytest.mark.parametrize("kind,text,status", [
+    (DocType.PYQ, "Explain FIFO page replacement", "weak"),
+    (DocType.NOTES, "FIFO page replacement", "weak"),
+    (DocType.NOTES, "Chapter 2: FIFO page replacement and memory management", "weak"),
+    (DocType.PYQ, "Explain FIFO page replacement.\nDefine a semaphore.", "weak"),
+    (DocType.NOTES, "Q1. Explain FIFO page replacement with an example.", "weak"),
+    (DocType.NOTES, "FIFO page replacement evicts the oldest loaded page.", "covered"),
+])
+def test_coverage_requires_explanation(kind, text, status):
+    source_id = uuid4()
+    chunk = FusedChunk(
+        chunk_id=uuid4(), source_id=source_id, source_name="Material.pdf",
+        workspace_id=uuid4(), owner_id="alice", text=text,
+        section_heading=None, content_type=ChunkContentType.TEXT,
+        page_start=1, page_end=1, page_segments_json=[],
+        extraction_method=ExtractionMethod.EMBEDDED, dense_rank=1, lexical_rank=1,
+        rrf_score=2 / 61, dense_similarity=0.99,
+    )
+    result = _topic_result(None, "FIFO page replacement", [chunk], {source_id: kind}, 60)
+    assert result["status"] == status
+    assert (result["coverage_score"] >= 0.55) == (status == "covered")
+    assert result["citations"][0]["doc_type"] == kind.value

@@ -236,6 +236,7 @@ export interface AuditCitation {
   source_id: string;
   source_name: string;
   doc_type: 'notes' | 'pyq';
+  evidence_kind?: 'question' | 'mention' | 'explanation';
   page_start: number;
   page_end: number;
   chunk_id: string;

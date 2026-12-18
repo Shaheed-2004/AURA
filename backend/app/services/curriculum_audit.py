@@ -13,7 +13,7 @@ from app.retrieval.rrf import FusedChunk
 from app.retrieval.service import HybridRetrievalService
 from app.services.citations import chunk_citation
 
-ALGORITHM_VERSION = "hybrid-rrf-audit-v2"
+ALGORITHM_VERSION = "hybrid-rrf-audit-v3"
 MAX_TOPICS = 40
 COMPARISON_TYPES = {DocType.NOTES, DocType.PYQ}
 
@@ -145,14 +145,41 @@ def _terms(text: str) -> set[str]:
     return {word for word in _WORD.findall(text.casefold()) if len(word) > 1} - _STOPWORDS
 
 
-def _topic_citation(chunk: FusedChunk, doc_type: DocType, terms: set[str]) -> dict[str, Any]:
+_PROMPT = re.compile(
+    r"^(?:q(?:uestion)?\s*\d*\s*[.):\-]*\s*)?"
+    r"(?:explain|define|describe|discuss|compare|differentiate|illustrate|state|list|"
+    r"write|give|show|prove|calculate|find|evaluate|justify|what|why|how|when|which)\b",
+    re.IGNORECASE,
+)
+
+
+def _passage_evidence(text: str, terms: set[str]) -> tuple[float, str]:
+    """Require context in the matching statement, not elsewhere in the chunk."""
+    best = (0.0, "mention")
+    for line in re.split(r"\n+|(?<=[.!?])\s+", text):
+        words = _terms(line)
+        matches = terms & words
+        if not matches:
+            continue
+        overlap = len(matches) / len(terms)
+        if "?" in line or _PROMPT.match(_BULLET.sub("", line.strip())):
+            kind = "question"
+        elif _MODULE.match(line.strip()) or line.isupper() or line.rstrip().endswith(":"):
+            kind = "mention"
+        elif len(words - terms) >= 2 and len(matches) * 2 >= len(terms):
+            kind = "explanation"
+        else:
+            kind = "mention"
+        if (kind == "explanation", overlap) > (best[1] == "explanation", best[0]):
+            best = (overlap, kind)
+    return best
+
+
+def _topic_citation(
+    chunk: FusedChunk, doc_type: DocType, best: dict[str, Any] | None, kind: str,
+) -> dict[str, Any]:
     citation = chunk_citation(chunk)
-    segments = chunk.page_segments_json
-    if len(segments) > 1 and terms & _terms(chunk.text):
-        best = max(
-            segments,
-            key=lambda seg: len(terms & _terms(str(seg.get("text", "")))),
-        )
+    if best is not None:
         page_num = best.get("page_number")
         if isinstance(page_num, int) and page_num >= 1:
             citation["page_start"] = page_num
@@ -165,7 +192,7 @@ def _topic_citation(chunk: FusedChunk, doc_type: DocType, terms: set[str]) -> di
         excerpt = " ".join(str(best.get("text", "")).split())[:320].rstrip()
         if excerpt:
             citation["excerpt"] = excerpt
-    return {**citation, "doc_type": doc_type.value}
+    return {**citation, "doc_type": doc_type.value, "evidence_kind": kind}
 
 
 def _topic_result(
@@ -176,7 +203,15 @@ def _topic_result(
     max_rrf = 2 / (rrf_k + 1)
     evidence = []
     for chunk in chunks:
-        overlap = len(terms & _terms(chunk.text)) / len(terms) if terms else 0.0
+        segments = chunk.page_segments_json
+        if len(segments) > 1:
+            (overlap, kind), segment = max(
+                ((_passage_evidence(str(seg.get("text", "")), terms), seg) for seg in segments),
+                key=lambda item: (item[0][1] == "explanation", item[0][0]),
+            )
+        else:
+            overlap, kind = _passage_evidence(chunk.text, terms)
+            segment = None
         rank_score = min(1.0, chunk.rrf_score / max_rrf)
         # The strongest matching chunk sets coverage. Rank alone cannot imply coverage.
         score = 0.35 * rank_score + 0.65 * overlap if overlap else 0.2 * rank_score
@@ -184,14 +219,16 @@ def _topic_result(
         # Keep semantic-only evidence provisional until evaluated.
         if terms and chunk.dense_rank is not None and (chunk.dense_similarity or 0) >= 0.8:
             score = max(score, 0.4)
-        evidence.append((round(score, 6), chunk))
+        if kind != "explanation":
+            score = min(score, 0.4)
+        evidence.append((round(score, 6), chunk, segment if overlap else None, kind))
 
     evidence.sort(key=lambda item: item[0], reverse=True)
     score = evidence[0][0] if evidence else 0.0
     status = "covered" if score >= 0.55 else "weak" if score >= 0.25 else "missing"
     citations = [
-        _topic_citation(chunk, doc_types[chunk.source_id], terms)
-        for candidate_score, chunk in evidence[:2] if candidate_score >= 0.25
+        _topic_citation(chunk, doc_types[chunk.source_id], segment, kind)
+        for candidate_score, chunk, segment, kind in evidence[:2] if candidate_score >= 0.25
     ]
     return {
         "module": module, "topic": topic, "status": status,

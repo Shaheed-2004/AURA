@@ -37,6 +37,7 @@ class AuditCitation(TypedDict):
     source_id: UUID
     source_name: str
     doc_type: Literal["notes", "pyq"]
+    evidence_kind: NotRequired[Literal["question", "mention", "explanation"]]
     page_start: int
     page_end: int
     chunk_id: UUID

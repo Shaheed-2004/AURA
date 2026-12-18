@@ -4,7 +4,7 @@
 
 ## Product
 
-A split-screen workspace places a source-grounded streaming chat and course controls beside a PDF viewer. Citation clicks jump to the cited page. Students can upload searchable PDFs up to the configured limits; scanned pages use local Tesseract OCR, subject to a separate scanned-page limit. A read-only demo workspace lets visitors try the product without signing up. `OFFLINE_DEMO_MODE` supports viva demos without network/provider calls.
+A split-screen workspace places a source-grounded streaming chat and course controls beside a PDF viewer. Citation clicks jump to the cited page. Students can upload searchable PDFs up to the configured limits; scanned pages use local Tesseract OCR, subject to a separate scanned-page limit. OCR also checks for scanned bodies beneath selectable headers or footers. Curriculum audits distinguish past-paper questions from likely explanations and retain citations for both. A read-only demo workspace lets visitors try the product without signing up. `OFFLINE_DEMO_MODE` supports viva demos without network/provider calls.
 
 ## Architecture and cost
 

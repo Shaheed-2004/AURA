@@ -95,8 +95,17 @@ def _has_scanned_body(page: pymupdf.Page, text_page: pymupdf.TextPage) -> bool:
     bounds = page.rect * page.derotation_matrix
     margin = bounds.height * 0.15
     body = pymupdf.Rect(bounds.x0, bounds.y0 + margin, bounds.x1, bounds.y1 - margin)
-    if any(body.y0 <= (word[1] + word[3]) / 2 <= body.y1 for word in text_page.extractWORDS()):
-        return False
+    # A single short label such as "Fig. 1" can overlay an otherwise scanned body.
+    label_line = None
+    label_chars = 0
+    for word in text_page.extractWORDS():
+        if not body.y0 <= (word[1] + word[3]) / 2 <= body.y1:
+            continue
+        line = word[5:7]  # PyMuPDF block and line numbers
+        label_chars += len(word[4])
+        if label_chars > 16 or (label_line is not None and line != label_line):
+            return False
+        label_line = line
     # Ignore logos and small illustrations. Image metadata avoids decoding the scan here.
     return any(
         (pymupdf.Rect(image["bbox"]) & body).get_area() >= body.get_area() * 0.25

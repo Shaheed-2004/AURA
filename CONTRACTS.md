@@ -306,7 +306,7 @@ Each message is UTF-8 `event: <name>\ndata: <JSON>\n\n`. All payloads include `r
 | `MAX_GLOBAL_OBJECT_STORAGE_MB` | `4500` | Circuit breaker under current Neon object-storage allowance |
 | `MAX_GLOBAL_DB_USAGE_MB` | `850` | Circuit breaker under current Neon database allowance |
 | `MAX_MONTHLY_PDF_TRANSFER_MB` | `3000` | Monthly PDF read budget in MiB, shared across ingestion, retries, demo and viewer reads |
-| `OCR_MIN_TEXT_CHARS` | `40` | OCR below this length or for margin-only text with a large body image |
+| `OCR_MIN_TEXT_CHARS` | `40` | OCR below this length or for a large body image with only margin text or a short body label |
 | `OCR_RENDER_DPI` | `150` | Page rasterization target |
 | `OCR_MAX_PAGE_PIXELS` | `12000000` | Raster resource ceiling |
 | `OCR_PAGE_TIMEOUT_SECONDS` | `30` | Per-page OCR timeout |

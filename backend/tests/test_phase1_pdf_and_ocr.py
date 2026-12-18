@@ -304,7 +304,7 @@ async def test_over_40_ocr_pages_fails_cleanly_with_zero_ocr_calls() -> None:
     assert chunks == []
 
 
-def _body_scan(header: bool, *, native_y: int = 45) -> bytes:
+def _body_scan(header: bool, *, native_y: int = 45, caption: str = "") -> bytes:
     with pymupdf.open() as scan, pymupdf.open() as pdf:
         body = scan.new_page(width=500, height=600)
         body.insert_text((20, 100), "FIFO page replacement evicts the oldest loaded page.", fontsize=16)
@@ -312,14 +312,21 @@ def _body_scan(header: bool, *, native_y: int = 45) -> bytes:
         page.insert_image((50, 100, 550, 700), pixmap=body.get_pixmap(matrix=pymupdf.Matrix(2, 2)))
         if header:
             page.insert_text((40, native_y), "Department of Computer Science and Engineering - Lecture notes")
+        if caption:
+            page.insert_text((100, 550), caption)
         return pdf.tobytes()
 
 
-@pytest.mark.parametrize("native_y,expected_calls", [(45, 1), (765, 1), (400, 0)])
-async def test_image_with_native_margin_or_body(offline_settings, native_y, expected_calls):
+@pytest.mark.parametrize("native_y,caption,expected_calls", [
+    (45, "", 1), (765, "", 1), (400, "", 0),
+    (45, "Fig. 1", 1), (765, "Figure 2.3", 1),
+    (45, "FIFO\nQueue", 0),
+    (45, "FIFO evicts the oldest page in memory.", 0),
+])
+async def test_image_with_native_margin_or_body(offline_settings, native_y, caption, expected_calls):
     engine = _TrackingFakeOcrEngine()
     result = await extract_pdf_pages(
-        _body_scan(True, native_y=native_y), settings=offline_settings,
+        _body_scan(True, native_y=native_y, caption=caption), settings=offline_settings,
         ocr_engine=engine, ocr_semaphore=asyncio.Semaphore(1),
     )
     assert result.ocr_pages == engine.calls == expected_calls
@@ -335,10 +342,11 @@ async def test_scanned_body_answers_with_and_without_native_header() -> None:
         transport=ASGITransport(app=app), base_url="http://testserver", headers=headers,
     ) as client:
         ws = (await client.post("/api/workspaces", json={"name": "Scans"})).json()["id"]
-        for header in (False, True):
+        for header, caption in [(False, ""), (True, ""), (True, "Fig. 1")]:
+            pdf = _body_scan(header, caption=caption)
             upload = await client.post(
                 f"/api/workspaces/{ws}/sources",
-                files={"file": (f"scan-{header}.pdf", _body_scan(header), "application/pdf")},
+                files={"file": (f"scan-{header}-{bool(caption)}.pdf", pdf, "application/pdf")},
                 data={"doc_type": "notes"},
             )
             source = upload.json()["id"]
@@ -348,7 +356,7 @@ async def test_scanned_body_answers_with_and_without_native_header() -> None:
                       "selected_source_ids": [source]},
             ))
             answer = "".join(data["text"] for name, data in events if name == "token")
-            assert "oldest loaded page" in answer, (header, events)
+            assert "oldest loaded page" in answer, (header, caption, events)
             citation, = _payload(events, "citations")["items"]
             assert citation["source_id"] == source
             assert citation["page_start"] == citation["page_end"] == 1

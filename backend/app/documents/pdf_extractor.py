@@ -90,6 +90,29 @@ def preflight_pdf_bytes(data: bytes, *, max_pages: int) -> int:
         doc.close()
 
 
+def _has_scanned_body(page: pymupdf.Page, text_page: pymupdf.TextPage) -> bool:
+    # Text and image coordinates are unrotated, even on a rotated PDF page.
+    bounds = page.rect * page.derotation_matrix
+    margin = bounds.height * 0.15
+    body = pymupdf.Rect(bounds.x0, bounds.y0 + margin, bounds.x1, bounds.y1 - margin)
+    # A single short label such as "Fig. 1" can overlay an otherwise scanned body.
+    label_line = None
+    label_chars = 0
+    for word in text_page.extractWORDS():
+        if not body.y0 <= (word[1] + word[3]) / 2 <= body.y1:
+            continue
+        line = word[5:7]  # PyMuPDF block and line numbers
+        label_chars += len(word[4])
+        if label_chars > 16 or (label_line is not None and line != label_line):
+            return False
+        label_line = line
+    # Ignore logos and small illustrations. Image metadata avoids decoding the scan here.
+    return any(
+        (pymupdf.Rect(image["bbox"]) & body).get_area() >= body.get_area() * 0.25
+        for image in page.get_image_info()
+    )
+
+
 def _extract_embedded_pass(
     data: bytes,
     *,
@@ -118,9 +141,13 @@ def _extract_embedded_pass(
         needs_ocr: list[bool] = []
         ocr_required_count = 0
         for idx in range(total_pages):
-            raw_text = str(doc[idx].get_text("text") or "")
+            page = doc[idx]
+            text_page = page.get_textpage(flags=pymupdf.TEXTFLAGS_TEXT)
+            raw_text = text_page.extractText()
             embedded_texts.append(raw_text)
-            page_needs_ocr = len(raw_text.strip()) < ocr_min_text_chars
+            page_needs_ocr = (
+                len(raw_text.strip()) < ocr_min_text_chars or _has_scanned_body(page, text_page)
+            )
             needs_ocr.append(page_needs_ocr)
             if page_needs_ocr:
                 ocr_required_count += 1

@@ -486,8 +486,7 @@ export function CurriculumAuditPanel({
                 <strong className="font-medium text-[#3F3F46] dark:text-[#D4D4D8]">
                   Experimental coverage score:
                 </strong>{' '}
-                Relative hybrid semantic/lexical match strength—not a calibrated
-                probability.
+                Questions and headings alone count as weak evidence. Coverage is an estimate.
               </span>
             </div>
             </Squircle>
@@ -562,7 +561,12 @@ export function CurriculumAuditPanel({
                                     aria-hidden="true"
                                   />
                                 )}
-                                <span className="whitespace-nowrap">
+                                <span className="text-left break-words">
+                                  {cit.evidence_kind === 'question' && (
+                                    cit.doc_type === 'pyq' ? 'Asked in past papers · ' : 'Question · '
+                                  )}
+                                  {cit.evidence_kind === 'explanation' && 'Explained in your material · '}
+                                  {cit.evidence_kind === 'mention' && 'Related match · '}
                                   [{displayName}, p. {cit.page_start}]
                                 </span>
                                 {cit.extraction_method === 'ocr' && (

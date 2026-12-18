@@ -251,7 +251,7 @@ Syllabus source must be ready and `doc_type=syllabus`; comparison IDs must be re
 - `GET /api/workspaces/{workspace_id}/curriculum-audit/{audit_id}` → `200 Audit` when ready or failed; `202 {"id":"uuid","status":"processing"}` (or the `Audit` payload with `"status":"processing"` and `"topics":[]`) while processing. On the seeded demo workspace, return only pre-seeded audit rows with `owner_id='__demo__'`.
 - `GET /api/workspaces/{workspace_id}/curriculum-audits` → `200 {"items":[AuditSummary]}` for owned workspaces and the seeded demo workspace; demo results are pre-seeded and read-only.
 
-`Audit = {"id":"uuid","workspace_id":"uuid","syllabus_source_id":"uuid","comparison_source_ids":["uuid"],"status":"processing|ready|failed","topics":[{"module":"string|null","topic":"string","status":"covered|weak|missing","coverage_score":0.0,"citations":[{"source_id":"uuid","source_name":"string","doc_type":"notes|pyq","page_start":1,"page_end":1,"chunk_id":"uuid","excerpt":"string","extraction_method":"embedded|ocr"}]}],"error_code":"string|null","error_message":"string|null","created_at":"datetime","updated_at":"datetime"}`. `AuditSummary = {"id":"uuid","workspace_id":"uuid","syllabus_source_id":"uuid","status":"processing|ready|failed","topic_count":0,"error_code":"string|null","created_at":"datetime","updated_at":"datetime"}`. `topics` is empty while processing or failed. `coverage_score` is an experimental score, not a calibrated probability. `missing` topics have an empty citation array. `Audit.topics[].citations[].extraction_method` is optional.
+`Audit = {"id":"uuid","workspace_id":"uuid","syllabus_source_id":"uuid","comparison_source_ids":["uuid"],"status":"processing|ready|failed","topics":[{"module":"string|null","topic":"string","status":"covered|weak|missing","coverage_score":0.0,"citations":[{"source_id":"uuid","source_name":"string","doc_type":"notes|pyq","page_start":1,"page_end":1,"chunk_id":"uuid","excerpt":"string","extraction_method":"embedded|ocr"}]}],"error_code":"string|null","error_message":"string|null","created_at":"datetime","updated_at":"datetime"}`. `AuditSummary = {"id":"uuid","workspace_id":"uuid","syllabus_source_id":"uuid","status":"processing|ready|failed","topic_count":0,"error_code":"string|null","created_at":"datetime","updated_at":"datetime"}`. `topics` is empty while processing or failed. `coverage_score` is an experimental score, not a calibrated probability. `missing` topics have an empty citation array. `Audit.topics[].citations[].extraction_method` is optional. Audit citations may include `evidence_kind` (`question`, `mention`, or `explanation`). Only explanatory matches can establish covered status in new audits.
 
 ## 4. SSE event contract
 
@@ -306,7 +306,7 @@ Each message is UTF-8 `event: <name>\ndata: <JSON>\n\n`. All payloads include `r
 | `MAX_GLOBAL_OBJECT_STORAGE_MB` | `4500` | Circuit breaker under current Neon object-storage allowance |
 | `MAX_GLOBAL_DB_USAGE_MB` | `850` | Circuit breaker under current Neon database allowance |
 | `MAX_MONTHLY_PDF_TRANSFER_MB` | `3000` | Monthly PDF read budget in MiB, shared across ingestion, retries, demo and viewer reads |
-| `OCR_MIN_TEXT_CHARS` | `40` | Below this page text length, OCR is required |
+| `OCR_MIN_TEXT_CHARS` | `40` | OCR below this length or for a large body image with only margin text or a short body label |
 | `OCR_RENDER_DPI` | `150` | Page rasterization target |
 | `OCR_MAX_PAGE_PIXELS` | `12000000` | Raster resource ceiling |
 | `OCR_PAGE_TIMEOUT_SECONDS` | `30` | Per-page OCR timeout |

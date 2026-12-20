@@ -744,60 +744,64 @@ export const PdfViewerPane = memo(function PdfViewerPane({
           }
         }
 
-        // Silently pre-warm nearby & remaining pages at Fit zoom, yielding between pages
-        // so UI transitions (scrubber fade, zoom HUD, page turns) stay smooth at 60fps.
-        if (zoom <= 1.05) {
-          await new Promise((resolve) => window.setTimeout(resolve, 260));
-          if (cancelled) return;
+        // Silently pre-warm immediate neighbors at all zooms (and remaining pages up to
+        // MAX_CACHED_PAGES at Fit zoom), yielding between pages so UI transitions
+        // (scrubber fade, zoom HUD, zoomed page turns) stay smooth at 60fps.
+        const isFitZoom = zoom <= 1.05;
+        await new Promise((resolve) => window.setTimeout(resolve, 260));
+        if (cancelled) return;
 
-          const candidateOrder: number[] = [safePage + 1, safePage - 1, safePage + 2, safePage - 2];
+        const candidateOrder: number[] = isFitZoom
+          ? [safePage + 1, safePage - 1, safePage + 2, safePage - 2]
+          : [safePage + 1, safePage - 1];
+        if (isFitZoom) {
           for (let p = 1; p <= Math.min(pdfDoc.numPages, MAX_CACHED_PAGES); p += 1) {
             if (p !== safePage && !candidateOrder.includes(p)) candidateOrder.push(p);
           }
-          const neighbors = candidateOrder.filter((p) => p >= 1 && p <= pdfDoc.numPages);
-          for (const neighborPage of neighbors) {
-            if (cancelled) break;
-            const nKey = makeKey(neighborPage);
-            if (
-              getCachedPageBitmap(nKey) ||
-              prewarmInFlightRef.current.has(nKey)
-            ) {
-              continue;
-            }
-            prewarmInFlightRef.current.add(nKey);
-            try {
-              const nPage = await pdfDoc.getPage(neighborPage);
-              if (cancelled) break;
-              const nBase = nPage.getViewport({ scale: 1 });
-              const nEff = computeEffectiveScale(nBase.width, nBase.height);
-              const nVp = nPage.getViewport({ scale: nEff });
-              const nCanvas = document.createElement('canvas');
-              nCanvas.width = Math.floor(nVp.width * dpr);
-              nCanvas.height = Math.floor(nVp.height * dpr);
-              const nCtx = nCanvas.getContext('2d');
-              if (nCtx) {
-                nCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-                await nPage.render({
-                  canvas: nCanvas,
-                  canvasContext: nCtx,
-                  viewport: nVp,
-                }).promise;
-                if (!cancelled) {
-                  putPageCache(nKey, {
-                    canvas: nCanvas,
-                    cssWidth: nVp.width,
-                    cssHeight: nVp.height,
-                  });
-                }
-              }
-            } catch {
-              // Ignore background pre-warm interruptions
-            } finally {
-              prewarmInFlightRef.current.delete(nKey);
-            }
-            if (cancelled) break;
-            await new Promise((resolve) => window.setTimeout(resolve, 60));
+        }
+        const neighbors = candidateOrder.filter((p) => p >= 1 && p <= pdfDoc.numPages);
+        for (const neighborPage of neighbors) {
+          if (cancelled) break;
+          const nKey = makeKey(neighborPage);
+          if (
+            getCachedPageBitmap(nKey) ||
+            prewarmInFlightRef.current.has(nKey)
+          ) {
+            continue;
           }
+          prewarmInFlightRef.current.add(nKey);
+          try {
+            const nPage = await pdfDoc.getPage(neighborPage);
+            if (cancelled) break;
+            const nBase = nPage.getViewport({ scale: 1 });
+            const nEff = computeEffectiveScale(nBase.width, nBase.height);
+            const nVp = nPage.getViewport({ scale: nEff });
+            const nCanvas = document.createElement('canvas');
+            nCanvas.width = Math.floor(nVp.width * dpr);
+            nCanvas.height = Math.floor(nVp.height * dpr);
+            const nCtx = nCanvas.getContext('2d');
+            if (nCtx) {
+              nCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+              await nPage.render({
+                canvas: nCanvas,
+                canvasContext: nCtx,
+                viewport: nVp,
+              }).promise;
+              if (!cancelled) {
+                putPageCache(nKey, {
+                  canvas: nCanvas,
+                  cssWidth: nVp.width,
+                  cssHeight: nVp.height,
+                });
+              }
+            }
+          } catch {
+            // Ignore background pre-warm interruptions
+          } finally {
+            prewarmInFlightRef.current.delete(nKey);
+          }
+          if (cancelled) break;
+          await new Promise((resolve) => window.setTimeout(resolve, 60));
         }
       } catch (err) {
         if (!cancelled) {
